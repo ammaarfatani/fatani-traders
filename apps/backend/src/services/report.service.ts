@@ -49,13 +49,14 @@ export class ReportService {
       _sum: { amount: true },
     });
     const todayPaymentsReceived = roundMoney(todayPayments._sum.amount || 0);
-    const [todayExpenseAgg, todayReturns, todayMissingCostSales] = await Promise.all([
+    const [todayExpenseAgg, todayReturns, todayMissingCostSales, todayCostAdj] = await Promise.all([
       prisma.expense.aggregate({ where: { date: { gte: todayStart, lt: tomorrowStart } }, _sum: { amount: true } }),
       prisma.salesReturn.aggregate({ where: { returnDate: { gte: todayStart, lt: tomorrowStart } }, _sum: { totalRefundAmount: true, totalCogsReversed: true } }),
       prisma.sale.count({ where: { invoiceDate: { gte: todayStart, lt: tomorrowStart }, grandTotal: { gt: 0 }, totalCogs: { lte: 0 } } }),
+      prisma.costAdjustment.aggregate({ where: { adjustmentDate: { gte: todayStart, lt: tomorrowStart } }, _sum: { soldPortionAmount: true } }),
     ]);
     const todayOperatingExpenses = roundMoney(todayExpenseAgg._sum.amount || 0);
-    const todayGrossProfit = todayMissingCostSales > 0 ? null : roundMoney(todaySalesAmount - (todayReturns._sum.totalRefundAmount || 0) - todayCogs + (todayReturns._sum.totalCogsReversed || 0));
+    const todayGrossProfit = todayMissingCostSales > 0 ? null : roundMoney(todaySalesAmount - (todayReturns._sum.totalRefundAmount || 0) - todayCogs + (todayReturns._sum.totalCogsReversed || 0) - (todayCostAdj._sum.soldPortionAmount || 0));
 
     // 3. Receivables & Payables
     const [customerReceivables, supplierPayables] = await Promise.all([
@@ -98,7 +99,7 @@ export class ReportService {
     totalInventoryValuation = roundMoney(totalInventoryValuation);
 
     // 5. Month P&L (Accrual)
-    const [monthSales, monthReturns, monthExpenses, monthMissingCostSales] = await Promise.all([
+    const [monthSales, monthReturns, monthExpenses, monthMissingCostSales, monthCostAdj] = await Promise.all([
       prisma.sale.aggregate({
         where: { invoiceDate: { gte: firstDayOfMonth, lt: nextMonthStart } },
         _sum: { grandTotal: true, totalCogs: true, grossProfit: true },
@@ -112,13 +113,17 @@ export class ReportService {
         _sum: { amount: true },
       }),
       prisma.sale.count({ where: { invoiceDate: { gte: firstDayOfMonth, lt: nextMonthStart }, grandTotal: { gt: 0 }, totalCogs: { lte: 0 } } }),
+      prisma.costAdjustment.aggregate({
+        where: { adjustmentDate: { gte: firstDayOfMonth, lt: nextMonthStart } },
+        _sum: { soldPortionAmount: true },
+      }),
     ]);
 
     const netSalesMonth = roundMoney(
       (monthSales._sum.grandTotal || 0) - (monthReturns._sum.totalRefundAmount || 0)
     );
     const cogsMonth = roundMoney(
-      (monthSales._sum.totalCogs || 0) - (monthReturns._sum.totalCogsReversed || 0)
+      (monthSales._sum.totalCogs || 0) - (monthReturns._sum.totalCogsReversed || 0) + (monthCostAdj._sum.soldPortionAmount || 0)
     );
     const monthGrossProfit = monthMissingCostSales > 0 ? null : roundMoney(netSalesMonth - cogsMonth);
     const monthOperatingExpenses = roundMoney(monthExpenses._sum.amount || 0);
@@ -239,15 +244,16 @@ export class ReportService {
       const nextMonth = karachiDateStart(nextMonthKey);
       const monthName = new Intl.DateTimeFormat('en-US', { month: 'short', year: '2-digit', timeZone: 'Asia/Karachi' }).format(monthStart);
 
-      const [mSales, mReturns, mExpenses, mMissingCostSales] = await Promise.all([
+      const [mSales, mReturns, mExpenses, mMissingCostSales, mCostAdj] = await Promise.all([
         prisma.sale.aggregate({ where: { invoiceDate: { gte: monthStart, lt: nextMonth } }, _sum: { grandTotal: true, totalCogs: true } }),
         prisma.salesReturn.aggregate({ where: { returnDate: { gte: monthStart, lt: nextMonth } }, _sum: { totalRefundAmount: true, totalCogsReversed: true } }),
         prisma.expense.aggregate({ where: { date: { gte: monthStart, lt: nextMonth } }, _sum: { amount: true } }),
         prisma.sale.count({ where: { invoiceDate: { gte: monthStart, lt: nextMonth }, grandTotal: { gt: 0 }, totalCogs: { lte: 0 } } }),
+        prisma.costAdjustment.aggregate({ where: { adjustmentDate: { gte: monthStart, lt: nextMonth } }, _sum: { soldPortionAmount: true } }),
       ]);
 
       const salesVal = roundMoney((mSales._sum.grandTotal || 0) - (mReturns._sum.totalRefundAmount || 0));
-      const cogsVal = roundMoney((mSales._sum.totalCogs || 0) - (mReturns._sum.totalCogsReversed || 0));
+      const cogsVal = roundMoney((mSales._sum.totalCogs || 0) - (mReturns._sum.totalCogsReversed || 0) + (mCostAdj._sum.soldPortionAmount || 0));
       const expensesVal = roundMoney(mExpenses._sum.amount || 0);
       const gpVal = roundMoney(salesVal - cogsVal);
 
@@ -302,6 +308,7 @@ export class ReportService {
     const whereSale: any = {};
     const whereReturn: any = {};
     const whereExpense: any = {};
+    const whereCostAdj: any = {};
 
     if (startDate || endDate) {
       const dateFilter: any = {};
@@ -311,6 +318,7 @@ export class ReportService {
       whereSale.invoiceDate = dateFilter;
       whereReturn.returnDate = dateFilter;
       whereExpense.date = dateFilter;
+      whereCostAdj.adjustmentDate = dateFilter;
     }
 
     const wherePayment: any = {};
@@ -321,7 +329,7 @@ export class ReportService {
       wherePayment.paymentDate = dateFilter;
     }
 
-    const [salesAgg, returnsAgg, expensesByCategory, paymentsReceivedAgg, paymentsPaidAgg, receivableAgg, payableAgg, inventoryLots, missingCostSales] = await Promise.all([
+    const [salesAgg, returnsAgg, expensesByCategory, paymentsReceivedAgg, paymentsPaidAgg, receivableAgg, payableAgg, inventoryLots, missingCostSales, costAdjAgg] = await Promise.all([
       prisma.sale.aggregate({
         where: whereSale,
         _sum: { subtotal: true, discount: true, grandTotal: true, totalCogs: true },
@@ -341,6 +349,7 @@ export class ReportService {
       prisma.purchase.aggregate({ where: { balanceAmount: { gt: 0 } }, _sum: { balanceAmount: true } }),
       prisma.purchaseLot.findMany({ where: { status: 'ACTIVE', availableGrams: { gt: 0 } }, select: { availableGrams: true, landedCostPerKg: true } }),
       prisma.sale.count({ where: { ...whereSale, grandTotal: { gt: 0 }, totalCogs: { lte: 0 } } }),
+      prisma.costAdjustment.aggregate({ where: whereCostAdj, _sum: { soldPortionAmount: true } }),
     ]);
 
     // Populate category names
@@ -357,7 +366,8 @@ export class ReportService {
 
     const grossCogs = roundMoney(salesAgg._sum.totalCogs || 0);
     const cogsReversed = roundMoney(returnsAgg._sum.totalCogsReversed || 0);
-    const netCogs = roundMoney(grossCogs - cogsReversed);
+    const postSaleCostAdjustments = roundMoney(costAdjAgg._sum.soldPortionAmount || 0);
+    const netCogs = roundMoney(grossCogs - cogsReversed + postSaleCostAdjustments);
 
     const calculatedGrossProfit = roundMoney(netSales - netCogs);
     const grossProfit = missingCostSales > 0 ? null : calculatedGrossProfit;
@@ -386,6 +396,7 @@ export class ReportService {
       costOfGoodsSold: {
         grossCogs,
         cogsReversed,
+        postSaleCostAdjustments,
         netCogs,
       },
       grossProfit,
@@ -472,6 +483,9 @@ export class ReportService {
           select: {
             purchaseNumber: true,
             purchaseDate: true,
+            baseCost: true,
+            totalExpenses: true,
+            totalLandedCost: true,
             supplier: { select: { name: true } },
           },
         },
@@ -485,6 +499,8 @@ export class ReportService {
 
     const items = lots.map((lot) => {
       const val = roundMoney((lot.availableGrams / 1000) * lot.landedCostPerKg);
+      const wastageGrams = lot.wastageGrams || 0;
+      const usableGrams = Math.max(0, lot.purchasedGrams - wastageGrams);
 
       return {
         id: lot.id,
@@ -494,11 +510,16 @@ export class ReportService {
         supplierName: lot.purchase.supplier?.name || 'Unknown Supplier',
         purchaseDate: lot.purchase.purchaseDate,
         purchasedKg: gramsToKg(lot.purchasedGrams),
+        wastageKg: gramsToKg(wastageGrams),
+        usableKg: gramsToKg(usableGrams),
         availableKg: gramsToKg(lot.availableGrams),
         soldKg: gramsToKg(lot.soldGrams),
         returnedKg: gramsToKg(lot.returnedGrams),
         purchaseRatePerKg: lot.purchaseRatePerKg,
         landedCostPerKg: lot.landedCostPerKg,
+        additionalCostPerKg: roundMoney(lot.landedCostPerKg - lot.purchaseRatePerKg),
+        totalExpenses: lot.purchase.totalExpenses,
+        totalLandedCost: lot.purchase.totalLandedCost,
         inventoryValue: val,
         status: lot.status,
       };

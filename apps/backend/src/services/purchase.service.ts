@@ -61,6 +61,8 @@ export class PurchaseService {
     invoiceRefNumber?: string;
     weightKg: number;
     weightGrams?: number;
+    wastageKg?: number;
+    wastageGrams?: number;
     purchaseRatePerKg: number;
     expenses?: Array<{
       category: string;
@@ -114,6 +116,8 @@ export class PurchaseService {
     invoiceRefNumber?: string;
     weightKg: number;
     weightGrams?: number;
+    wastageKg?: number;
+    wastageGrams?: number;
     purchaseRatePerKg: number;
     expenses?: Array<{ category:string; customName?:string; amount:number; isCapitalized?:boolean }>;
     supplierPaymentAmount?: number;
@@ -128,7 +132,8 @@ export class PurchaseService {
     if (!existing) return null;
 
     const expectedGrams = kgAndGramsToGrams(data.weightKg, data.weightGrams || 0);
-    const expectedCost = calculateLandedCost(expectedGrams, data.purchaseRatePerKg, data.expenses || []);
+    const expectedWastageGrams = kgAndGramsToGrams(data.wastageKg || 0, data.wastageGrams || 0);
+    const expectedCost = calculateLandedCost(expectedGrams, data.purchaseRatePerKg, data.expenses || [], expectedWastageGrams);
     const lot = existing.lots[0];
     const normalizeExpenses = (rows: Array<{category:string;customName?:string|null;amount:number;isCapitalized?:boolean}>) => rows
       .filter((row) => row.amount > 0)
@@ -149,6 +154,7 @@ export class PurchaseService {
       && existing.totalLandedCost === expectedCost.totalLandedCost
       && existing.paidAmount === roundMoney(data.supplierPaymentAmount || 0)
       && lot.purchasedGrams === expectedGrams
+      && (lot.wastageGrams || 0) === expectedWastageGrams
       && lot.purchaseRatePerKg === data.purchaseRatePerKg
       && lot.product.name.toLowerCase() === (data.fabricName || '').trim().toLowerCase()
       && JSON.stringify(requestedExpenses) === JSON.stringify(savedExpenses)
@@ -207,6 +213,8 @@ export class PurchaseService {
     invoiceRefNumber?: string;
     weightKg: number;
     weightGrams?: number;
+    wastageKg?: number;
+    wastageGrams?: number;
     purchaseRatePerKg: number;
     expenses?: Array<{
       category: string;
@@ -231,11 +239,24 @@ export class PurchaseService {
       throw new AppError('Total purchased weight must be greater than zero', 400);
     }
 
-    // 2. Landed Cost Calculation
+    const totalWastageGrams = kgAndGramsToGrams(data.wastageKg || 0, data.wastageGrams || 0);
+    if (totalWastageGrams < 0) {
+      throw new AppError('Packaging and wastage weight cannot be negative', 400);
+    }
+    if (totalWastageGrams >= totalGrams) {
+      throw new AppError(
+        'Actual usable fabric weight must be greater than zero (packaging and wastage cannot equal or exceed gross purchased weight)',
+        400
+      );
+    }
+    const usableGrams = totalGrams - totalWastageGrams;
+
+    // 2. Landed Cost Calculation (Single centralized shared utility)
     const landedCost = calculateLandedCost(
       totalGrams,
       data.purchaseRatePerKg,
-      data.expenses || []
+      data.expenses || [],
+      totalWastageGrams
     );
 
     const purchaseNumber = data.purchaseNumber && data.purchaseNumber.trim()
@@ -341,7 +362,8 @@ export class PurchaseService {
           purchaseId: purchase.id,
           productId: product.id,
           purchasedGrams: totalGrams,
-          availableGrams: totalGrams,
+          wastageGrams: totalWastageGrams,
+          availableGrams: usableGrams,
           soldGrams: 0,
           returnedGrams: 0,
           adjustedGrams: 0,
@@ -378,12 +400,15 @@ export class PurchaseService {
         data: {
           lotId: lot.id,
           type: 'PURCHASE',
-          gramsChange: totalGrams,
-          resultingAvailableGrams: totalGrams,
+          gramsChange: usableGrams,
+          resultingAvailableGrams: usableGrams,
           referenceType: 'PURCHASE',
           referenceId: purchase.id,
           date: purchaseDateObj,
-          notes: `Purchase ${purchaseNumber} - ${product.name} (${data.weightKg} KG @ PKR ${data.purchaseRatePerKg}/KG)`,
+          notes:
+            totalWastageGrams > 0
+              ? `Purchase ${purchaseNumber} - ${product.name} (${formatWeight(totalGrams)} gross - ${formatWeight(totalWastageGrams)} wastage = ${formatWeight(usableGrams)} usable @ PKR ${data.purchaseRatePerKg}/KG)`
+              : `Purchase ${purchaseNumber} - ${product.name} (${data.weightKg} KG @ PKR ${data.purchaseRatePerKg}/KG)`,
         },
       });
 
@@ -514,6 +539,112 @@ export class PurchaseService {
     return result;
   }
 
+  /**
+   * Single centralized source of truth for recalculating lot landed cost and purchase totals
+   * from active (non-voided) LotExpense records and current lot weights.
+   * Does NOT alter supplier payables or historical sale invoices.
+   */
+  private static async recalculateLotFinancials(
+    tx: any,
+    lotId: string,
+    options?: {
+      recordCostAdjustment?: boolean;
+      expenseId?: string;
+      adjustmentAmount?: number;
+      adjustmentDate?: Date;
+      reason?: string;
+    }
+  ) {
+    const lot = await tx.purchaseLot.findUniqueOrThrow({
+      where: { id: lotId },
+      include: { purchase: true },
+    });
+
+    const allExpenses = await tx.lotExpense.findMany({
+      where: { lotId },
+    });
+    const activeExpenses = allExpenses.filter((e: any) => !e.isVoided);
+
+    const landedCost = calculateLandedCost(
+      lot.purchasedGrams,
+      lot.purchaseRatePerKg,
+      activeExpenses.map((e: any) => ({
+        amount: e.amount,
+        isCapitalized: e.isCapitalized,
+        isVoided: e.isVoided,
+      })),
+      lot.wastageGrams || 0
+    );
+
+    const oldCostPerKg = lot.landedCostPerKg;
+    const oldTotalLandedCost = lot.purchase.totalLandedCost;
+    const newCostPerKg = landedCost.actualCostPerKg;
+    const newTotalLandedCost = landedCost.totalLandedCost;
+
+    await tx.purchaseLot.update({
+      where: { id: lot.id },
+      data: { landedCostPerKg: newCostPerKg },
+    });
+
+    await tx.purchase.update({
+      where: { id: lot.purchaseId },
+      data: {
+        baseCost: landedCost.basePurchaseCost,
+        totalExpenses: landedCost.totalAdditionalExpenses,
+        totalLandedCost: newTotalLandedCost,
+      },
+    });
+
+    if (
+      options?.recordCostAdjustment &&
+      (Math.abs(newTotalLandedCost - oldTotalLandedCost) >= 0.01 ||
+        Math.abs(newCostPerKg - oldCostPerKg) >= 0.01 ||
+        (options.adjustmentAmount !== undefined && options.adjustmentAmount !== 0))
+    ) {
+      const deltaTotal = roundMoney(newTotalLandedCost - oldTotalLandedCost);
+      let soldPortionAmount = 0;
+      let unsoldPortionAmount = 0;
+
+      if (lot.soldGrams > 0 && landedCost.usableGrams > 0) {
+        if (Math.abs(deltaTotal) >= 0.01) {
+          const soldFraction = Math.min(1, Math.max(0, lot.soldGrams / landedCost.usableGrams));
+          soldPortionAmount = roundMoney(deltaTotal * soldFraction);
+          unsoldPortionAmount = roundMoney(deltaTotal - soldPortionAmount);
+        } else {
+          // Pure wastage/rate shift where totalLandedCost did not change but cost/KG shifted
+          soldPortionAmount = roundMoney((newCostPerKg - oldCostPerKg) * (lot.soldGrams / 1000));
+          unsoldPortionAmount = roundMoney(-soldPortionAmount);
+        }
+      } else {
+        unsoldPortionAmount = deltaTotal;
+      }
+
+      await tx.costAdjustment.create({
+        data: {
+          lotId: lot.id,
+          expenseId: options.expenseId || null,
+          previousLandedCostPerKg: oldCostPerKg,
+          newLandedCostPerKg: newCostPerKg,
+          adjustmentAmount: options.adjustmentAmount ?? deltaTotal,
+          soldGramsAtTime: lot.soldGrams,
+          usableGramsAtTime: landedCost.usableGrams,
+          soldPortionAmount,
+          unsoldPortionAmount,
+          adjustmentDate: options.adjustmentDate || new Date(),
+          reason: options.reason || 'Lot landed cost recalculated',
+        },
+      });
+    }
+
+    return {
+      landedCost,
+      oldCostPerKg,
+      newCostPerKg,
+      oldTotalLandedCost,
+      newTotalLandedCost,
+    };
+  }
+
   static async addPostPurchaseExpense(data: {
     lotId: string;
     category: string;
@@ -524,8 +655,29 @@ export class PurchaseService {
     paymentAccountId?: string | null;
     date?: string | Date;
     notes?: string;
+    clientRequestId?: string;
     userId?: string;
   }) {
+    if (data.clientRequestId?.trim()) {
+      const existingByReq = await prisma.lotExpense.findFirst({
+        where: {
+          lotId: data.lotId,
+          clientRequestId: data.clientRequestId.trim(),
+          isVoided: false,
+        },
+        include: { lot: true, purchase: true },
+      });
+      if (existingByReq) {
+        return {
+          expense: existingByReq,
+          oldCostPerKg: existingByReq.lot.landedCostPerKg,
+          newCostPerKg: existingByReq.lot.landedCostPerKg,
+          newTotalLandedCost: existingByReq.purchase.totalLandedCost,
+          deduplicated: true,
+        };
+      }
+    }
+
     const lot = await prisma.purchaseLot.findUnique({
       where: { id: data.lotId },
       include: { purchase: true, expenses: true },
@@ -535,98 +687,89 @@ export class PurchaseService {
       throw new AppError('Purchase lot not found', 404);
     }
 
-    if (data.amount <= 0) {
+    if (!Number.isFinite(data.amount) || data.amount <= 0) {
       throw new AppError('Expense amount must be greater than zero', 400);
+    }
+
+    if (!data.category || !data.category.trim()) {
+      throw new AppError('Expense category is required', 400);
     }
 
     if (data.isPaid && !data.paymentAccountId) {
       throw new AppError('Payment account is required for paid expense', 400);
     }
 
-    const isCapitalized = data.isCapitalized !== false;
-    const oldCostPerKg = lot.landedCostPerKg;
     const expenseDateObj = data.date ? new Date(data.date) : new Date();
+    if (Number.isNaN(expenseDateObj.getTime())) {
+      throw new AppError('Invalid expense date provided', 400);
+    }
+
+    const isCapitalized = data.isCapitalized !== false;
+    const roundedAmount = roundMoney(data.amount);
 
     const result = await prisma.$transaction(async (tx) => {
-      // 1. Create Lot Expense
+      // 1. Create Lot Expense (stock-specific; never increases supplier payable)
       const expense = await tx.lotExpense.create({
         data: {
           purchaseId: lot.purchaseId,
           lotId: lot.id,
-          category: data.category,
-          customName: data.customName,
-          amount: data.amount,
+          category: data.category.trim(),
+          customName: data.customName?.trim() || undefined,
+          amount: roundedAmount,
           isCapitalized,
           isPaid: data.isPaid || false,
           paymentAccountId: data.paymentAccountId || null,
           date: expenseDateObj,
-          notes: data.notes,
+          notes: data.notes?.trim() || undefined,
+          isVoided: false,
+          clientRequestId: data.clientRequestId?.trim() || null,
         },
       });
 
-      // 2. If capitalized, update lot landed cost and create CostAdjustment record
-      let newCostPerKg = oldCostPerKg;
+      // 2. Recalculate landed cost via centralized helper and record auditable CostAdjustment
+      let oldCostPerKg = lot.landedCostPerKg;
+      let newCostPerKg = lot.landedCostPerKg;
       let newTotalLandedCost = lot.purchase.totalLandedCost;
 
       if (isCapitalized) {
-        const recalc = recalculateLotCostWithAdjustment(
-          lot.purchasedGrams,
-          lot.purchase.totalLandedCost,
-          data.amount
-        );
+        const recalc = await this.recalculateLotFinancials(tx, lot.id, {
+          recordCostAdjustment: true,
+          expenseId: expense.id,
+          adjustmentAmount: roundedAmount,
+          adjustmentDate: expenseDateObj,
+          reason: `Post-purchase landed expense added: ${data.category.trim()} (PKR ${roundedAmount})`,
+        });
+        oldCostPerKg = recalc.oldCostPerKg;
         newCostPerKg = recalc.newCostPerKg;
         newTotalLandedCost = recalc.newTotalLandedCost;
-
-        await tx.purchaseLot.update({
-          where: { id: lot.id },
-          data: { landedCostPerKg: newCostPerKg },
-        });
-
-        await tx.purchase.update({
-          where: { id: lot.purchaseId },
-          data: {
-            totalExpenses: roundMoney(lot.purchase.totalExpenses + data.amount),
-            totalLandedCost: newTotalLandedCost,
-            balanceAmount: roundMoney(newTotalLandedCost - lot.purchase.paidAmount),
-          },
-        });
-
-        await tx.costAdjustment.create({
-          data: {
-            lotId: lot.id,
-            previousLandedCostPerKg: oldCostPerKg,
-            newLandedCostPerKg: newCostPerKg,
-            adjustmentAmount: data.amount,
-            reason: `Post-purchase landed expense added: ${data.category} (PKR ${data.amount})`,
-          },
-        });
       }
 
-      // 3. If paid immediately from account
+      // 3. If paid immediately from account, record cash/bank outflow
       if (data.isPaid && data.paymentAccountId) {
         const account = await tx.financialAccount.findUnique({
           where: { id: data.paymentAccountId },
         });
-        if (account) {
-          const newBal = roundMoney(account.currentBalance - data.amount);
-          await tx.financialAccount.update({
-            where: { id: account.id },
-            data: { currentBalance: newBal },
-          });
-
-          await tx.financialTransaction.create({
-            data: {
-              accountId: account.id,
-              type: 'OUTFLOW',
-              amount: data.amount,
-              balanceAfter: newBal,
-              referenceType: 'LOT_EXPENSE',
-              referenceId: expense.id,
-              date: expenseDateObj,
-              description: `Landed Expense: ${data.category} for Lot ${lot.lotNumber}`,
-            },
-          });
+        if (!account) {
+          throw new AppError('Selected payment account not found', 404);
         }
+        const newBal = roundMoney(account.currentBalance - roundedAmount);
+        await tx.financialAccount.update({
+          where: { id: account.id },
+          data: { currentBalance: newBal },
+        });
+
+        await tx.financialTransaction.create({
+          data: {
+            accountId: account.id,
+            type: 'OUTFLOW',
+            amount: roundedAmount,
+            balanceAfter: newBal,
+            referenceType: 'LOT_EXPENSE',
+            referenceId: expense.id,
+            date: expenseDateObj,
+            description: `Landed Expense: ${data.category.trim()} for Lot ${lot.lotNumber}`,
+          },
+        });
       }
 
       return {
@@ -634,6 +777,7 @@ export class PurchaseService {
         oldCostPerKg,
         newCostPerKg,
         newTotalLandedCost,
+        deduplicated: false,
       };
     });
 
@@ -644,9 +788,9 @@ export class PurchaseService {
       result.expense.id,
       {
         lotNumber: lot.lotNumber,
-        oldCostPerKg,
+        oldCostPerKg: result.oldCostPerKg,
         newCostPerKg: result.newCostPerKg,
-        amount: data.amount,
+        amount: roundedAmount,
       }
     );
 
@@ -792,13 +936,14 @@ export class PurchaseService {
         lots: {
           include: {
             product: { include: { category: true } },
-            expenses: { include: { paymentAccount: true } },
+            expenses: { include: { paymentAccount: true }, orderBy: { date: 'desc' } },
             costAdjustments: { orderBy: { createdAt: 'desc' } },
             movements: { orderBy: { date: 'desc' } },
           },
         },
         expenses: {
           include: { paymentAccount: true },
+          orderBy: { date: 'desc' },
         },
         paymentAllocations: {
           include: { payment: { include: { account: true } } },
@@ -824,6 +969,8 @@ export class PurchaseService {
       invoiceRefNumber?: string | null;
       weightKg?: number;
       weightGrams?: number;
+      wastageKg?: number;
+      wastageGrams?: number;
       purchaseRatePerKg?: number;
       expenses?: Array<{
         category: string;
@@ -864,26 +1011,51 @@ export class PurchaseService {
     if (purchase.lots.length !== 1) throw new AppError('Multi-lot purchases must be corrected by lot; this edit is not supported', 400);
     if (data.expenses !== undefined) throw new AppError('Edit additional expenses individually to preserve their IDs and payment history', 400);
     if (data.supplierId !== undefined && data.supplierId !== purchase.supplierId && (purchase.paidAmount > 0 || lot.purchaseReturns.length > 0)) throw new AppError('Cannot change supplier after payments or returns', 400);
-    if ((data.weightKg !== undefined || data.weightGrams !== undefined) && lot.returnedGrams > 0) throw new AppError('Cannot change purchase weight after a purchase return; preserve the return history and correct the lot separately',400);
-    if ((data.weightKg !== undefined || data.weightGrams !== undefined) && lot.returnedGrams > 0) throw new AppError('Cannot change purchase weight after a purchase return; preserve the return history and correct the lot separately',400);
+    if ((data.weightKg !== undefined || data.weightGrams !== undefined || data.wastageKg !== undefined || data.wastageGrams !== undefined) && lot.returnedGrams > 0) throw new AppError('Cannot change purchase weight after a purchase return; preserve the return history and correct the lot separately',400);
     if (data.supplierId && !(await prisma.supplier.findUnique({where:{id:data.supplierId}}))) throw new AppError('Supplier not found',404);
-    // 1. Calculate new weight and validate against already sold quantity
-    const currentKg = lot.purchasedGrams / 1000;
-    const weightKg = data.weightKg !== undefined ? data.weightKg : currentKg;
-    const weightGrams = data.weightGrams !== undefined ? data.weightGrams : 0;
-    const newTotalGrams = Math.round(weightKg * 1000) + weightGrams;
 
-    const minAllowedGrams = lot.soldGrams + lot.returnedGrams - lot.adjustedGrams;
-    if (newTotalGrams < minAllowedGrams) {
+    // 1. Calculate new gross weight, wastage weight, and usable weight
+    const newTotalGrams =
+      data.weightKg !== undefined || data.weightGrams !== undefined
+        ? kgAndGramsToGrams(
+            data.weightKg !== undefined ? data.weightKg : lot.purchasedGrams / 1000,
+            data.weightGrams !== undefined ? data.weightGrams : 0
+          )
+        : lot.purchasedGrams;
+
+    const newWastageGrams =
+      data.wastageKg !== undefined || data.wastageGrams !== undefined
+        ? kgAndGramsToGrams(data.wastageKg || 0, data.wastageGrams || 0)
+        : (lot.wastageGrams || 0);
+
+    if (newTotalGrams <= 0) {
+      throw new AppError('Total purchased weight must be greater than zero', 400);
+    }
+    if (newWastageGrams < 0) {
+      throw new AppError('Packaging and wastage weight cannot be negative', 400);
+    }
+    if (newWastageGrams >= newTotalGrams) {
       throw new AppError(
-        `Cannot reduce purchase weight to ${formatWeight(newTotalGrams)} because ${formatWeight(lot.soldGrams)} has already been sold in sales invoices and ${formatWeight(lot.returnedGrams)} returned. Minimum allowed weight is ${formatWeight(minAllowedGrams)}.`,
+        'Actual usable fabric weight must be greater than zero (packaging and wastage cannot equal or exceed gross purchased weight)',
+        400
+      );
+    }
+
+    const newUsableGrams = newTotalGrams - newWastageGrams;
+    const minUsableGrams = lot.soldGrams + lot.returnedGrams - lot.adjustedGrams;
+    if (newUsableGrams < minUsableGrams) {
+      const weightLabel = newWastageGrams > 0 ? 'usable weight' : 'purchase weight';
+      throw new AppError(
+        `Cannot reduce ${weightLabel} to ${formatWeight(newUsableGrams)} because ${formatWeight(lot.soldGrams)} has already been sold in sales invoices and ${formatWeight(lot.returnedGrams)} returned. Minimum allowed weight is ${formatWeight(minUsableGrams)}.`,
         400
       );
     }
 
     const purchaseRatePerKg =
       data.purchaseRatePerKg !== undefined ? data.purchaseRatePerKg : lot.purchaseRatePerKg;
-    const newBaseCost = roundMoney((newTotalGrams / 1000) * purchaseRatePerKg);
+    if (purchaseRatePerKg <= 0) {
+      throw new AppError('Purchase rate per KG must be greater than zero', 400);
+    }
 
     // 2. Resolve Product if fabricName was updated
     let productId = lot.productId;
@@ -892,20 +1064,36 @@ export class PurchaseService {
       productId = product.id;
     }
 
-    // 3. Additional Landed Expenses
-    let newTotalExpenses = purchase.totalExpenses;
+    // 3. Centralized Landed Cost Calculation from active non-voided expenses
+    const activeExpenses = (lot.expenses || []).filter((e: any) => !e.isVoided);
+    const landedCost = calculateLandedCost(
+      newTotalGrams,
+      purchaseRatePerKg,
+      activeExpenses.map((e: any) => ({
+        amount: e.amount,
+        isCapitalized: e.isCapitalized,
+        isVoided: e.isVoided,
+      })),
+      newWastageGrams
+    );
+    const newBaseCost = landedCost.basePurchaseCost;
+    const newTotalExpenses = landedCost.totalAdditionalExpenses;
+    const newTotalLandedCost = landedCost.totalLandedCost;
+    const newLandedCostPerKg = landedCost.actualCostPerKg;
 
-    const newTotalLandedCost = roundMoney(newBaseCost + newTotalExpenses);
-    const newLandedCostPerKg = roundMoney(newTotalLandedCost / (newTotalGrams / 1000));
+    // Preserve separation of supplier payable vs post-purchase expenses
+    const oldPayableTotal = roundMoney(purchase.paidAmount + purchase.balanceAmount);
+    const baseCostDelta = roundMoney(newBaseCost - purchase.baseCost);
+    const newPayableTotal = roundMoney(oldPayableTotal + baseCostDelta);
 
-    if (purchase.paidAmount > newTotalLandedCost) {
+    if (purchase.paidAmount > newPayableTotal) {
       throw new AppError(
-        `New total landed cost (${formatPKR(newTotalLandedCost)}) cannot be less than already paid amount (${formatPKR(purchase.paidAmount)}). Please delete or reduce payments first.`,
+        `New purchase payable (${formatPKR(newPayableTotal)}) cannot be less than already paid amount (${formatPKR(purchase.paidAmount)}). Please delete or reduce payments first.`,
         400
       );
     }
 
-    const newBalanceAmount = roundMoney(newTotalLandedCost - purchase.paidAmount);
+    const newBalanceAmount = roundMoney(newPayableTotal - purchase.paidAmount);
 
     const oldSupplierId = purchase.supplierId;
     const newSupplierId =
@@ -925,9 +1113,13 @@ export class PurchaseService {
         if (oldSupplierId) {
           const oldSupp = await tx.supplier.findUnique({ where: { id: oldSupplierId } });
           if (oldSupp) {
+            const oldEntries = await tx.supplierLedgerEntry.findMany({
+              where: { supplierId: oldSupplierId, referenceId: purchase.id, type: 'PURCHASE' },
+            });
+            const oldCredit = oldEntries.length > 0 ? roundMoney(oldEntries.reduce((s, r) => s + r.credit - r.debit, 0)) : purchase.baseCost;
             await tx.supplier.update({
               where: { id: oldSupplierId },
-              data: { currentBalance: roundMoney(oldSupp.currentBalance - purchase.baseCost) },
+              data: { currentBalance: roundMoney(oldSupp.currentBalance - oldCredit) },
             });
             await tx.supplierLedgerEntry.deleteMany({
               where: { supplierId: oldSupplierId, referenceId: purchase.id, type: 'PURCHASE' },
@@ -939,7 +1131,7 @@ export class PurchaseService {
         if (newSupplierId) {
           const newSupp = await tx.supplier.findUnique({ where: { id: newSupplierId } });
           if (newSupp) {
-            const newSuppBal = roundMoney(newSupp.currentBalance + newBaseCost);
+            const newSuppBal = roundMoney(newSupp.currentBalance + newPayableTotal);
             await tx.supplier.update({
               where: { id: newSupplierId },
               data: { currentBalance: newSuppBal },
@@ -953,7 +1145,7 @@ export class PurchaseService {
                 referenceId: purchase.id,
                 description: `Purchase ${purchase.purchaseNumber} (${formatWeight(newTotalGrams)} @ Rs. ${purchaseRatePerKg})`,
                 debit: 0,
-                credit: newBaseCost,
+                credit: newPayableTotal,
                 runningBalance: newSuppBal,
               },
             });
@@ -961,11 +1153,10 @@ export class PurchaseService {
         }
       } else if (newSupplierId) {
         // Same supplier, update balance difference if baseCost changed
-        const diff = roundMoney(newBaseCost - purchase.baseCost);
-        if (diff !== 0) {
+        if (baseCostDelta !== 0) {
           const supp = await tx.supplier.findUnique({ where: { id: newSupplierId } });
           if (supp) {
-            const newSuppBal = roundMoney(supp.currentBalance + diff);
+            const newSuppBal = roundMoney(supp.currentBalance + baseCostDelta);
             await tx.supplier.update({
               where: { id: newSupplierId },
               data: { currentBalance: newSuppBal },
@@ -973,7 +1164,7 @@ export class PurchaseService {
             await tx.supplierLedgerEntry.updateMany({
               where: { supplierId: newSupplierId, referenceId: purchase.id, type: 'PURCHASE' },
               data: {
-                credit: newBaseCost,
+                credit: newPayableTotal,
                 runningBalance: newSuppBal,
                 date: purchaseDate,
                 description: `Purchase ${purchase.purchaseNumber} (${formatWeight(newTotalGrams)} @ Rs. ${purchaseRatePerKg})`,
@@ -984,12 +1175,13 @@ export class PurchaseService {
       }
 
       // 4.3 Update lot
-      const newAvailableGrams = newTotalGrams - lot.soldGrams - lot.returnedGrams + lot.adjustedGrams;
+      const newAvailableGrams = newUsableGrams - lot.soldGrams - lot.returnedGrams + lot.adjustedGrams;
       const updatedLot = await tx.purchaseLot.update({
         where: { id: lot.id },
         data: {
           productId,
           purchasedGrams: newTotalGrams,
+          wastageGrams: newWastageGrams,
           availableGrams: newAvailableGrams,
           purchaseRatePerKg,
           landedCostPerKg: newLandedCostPerKg,
@@ -997,12 +1189,33 @@ export class PurchaseService {
         },
       });
 
+      // Record auditable CostAdjustment if landed cost per KG shifted on a partially sold lot
+      if (lot.soldGrams > 0 && Math.abs(newLandedCostPerKg - lot.landedCostPerKg) >= 0.01) {
+        const soldPortionAmount = roundMoney((newLandedCostPerKg - lot.landedCostPerKg) * (lot.soldGrams / 1000));
+        const totalDelta = roundMoney(newTotalLandedCost - purchase.totalLandedCost);
+        const unsoldPortionAmount = totalDelta !== 0 ? roundMoney(totalDelta - soldPortionAmount) : roundMoney(-soldPortionAmount);
+        await tx.costAdjustment.create({
+          data: {
+            lotId: lot.id,
+            previousLandedCostPerKg: lot.landedCostPerKg,
+            newLandedCostPerKg: newLandedCostPerKg,
+            adjustmentAmount: totalDelta !== 0 ? totalDelta : roundMoney((newLandedCostPerKg - lot.landedCostPerKg) * (newUsableGrams / 1000)),
+            soldGramsAtTime: lot.soldGrams,
+            usableGramsAtTime: newUsableGrams,
+            soldPortionAmount,
+            unsoldPortionAmount,
+            adjustmentDate: new Date(),
+            reason: `Purchase / stock lot updated (weight, wastage, or rate modified)`,
+          },
+        });
+      }
+
       // 4.4 Update initial movement
       await tx.inventoryMovement.updateMany({
         where: { lotId: lot.id, referenceType: 'PURCHASE' },
         data: {
-          gramsChange: newTotalGrams,
-          resultingAvailableGrams: newTotalGrams,
+          gramsChange: newUsableGrams,
+          resultingAvailableGrams: newUsableGrams,
           date: purchaseDate,
         },
       });
@@ -1036,6 +1249,7 @@ export class PurchaseService {
       oldTotalLandedCost: purchase.totalLandedCost,
       newTotalLandedCost,
       newTotalGrams,
+      newWastageGrams,
     });
 
     return result.updatedPurchase;
@@ -1061,7 +1275,7 @@ export class PurchaseService {
         if (lot.returnedGrams > 0 || lot.purchaseReturns.length > 0) throw new AppError(`This purchase cannot be deleted because it has ${lot.purchaseReturns.length} linked purchase return(s).`,400);
       }
       if (purchase.purchaseReturns.length > 0) throw new AppError('This purchase cannot be deleted because it has linked purchase returns.',400);
-      if (purchase.lots.some(l=>l.adjustments.length>0 || l.adjustedGrams!==0) || purchase.expenses.some(e=>e.isPaid || !e.isCapitalized)) throw new AppError('Cannot delete purchase with adjustments, paid expenses, or non-capitalized expense history',400);
+      if (purchase.lots.some(l=>l.adjustments.length>0 || l.adjustedGrams!==0) || purchase.expenses.some(e=>!e.isVoided && (e.isPaid || !e.isCapitalized))) throw new AppError('Cannot delete purchase with adjustments, paid expenses, or non-capitalized expense history',400);
 
       const linkedPayments = new Map<string, any>();
       for (const payment of purchase.payments) linkedPayments.set(payment.id,payment);
@@ -1111,10 +1325,15 @@ export class PurchaseService {
       }
 
       let purchaseLedgerEntry:any = null;
+      let purchaseLedgerAmount = 0;
       if (purchase.supplierId) {
         const purchaseRows=await tx.supplierLedgerEntry.findMany({where:{supplierId:purchase.supplierId,referenceId:purchase.id,type:'PURCHASE'}});
-        const purchaseLedgerAmount=roundMoney(purchaseRows.reduce((sum:number,row:any)=>sum+row.credit-row.debit,0));
-        if (Math.abs(purchaseLedgerAmount-purchase.totalLandedCost)>=0.01) throw new AppError('Purchase supplier ledger does not match its landed cost. Review supplier history before deleting.',400);
+        purchaseLedgerAmount=roundMoney(purchaseRows.reduce((sum:number,row:any)=>sum+row.credit-row.debit,0));
+        const payableTotal = roundMoney(purchase.paidAmount + purchase.balanceAmount);
+        const matchesPayable = Math.abs(purchaseLedgerAmount - payableTotal) < 0.01;
+        const matchesBase = Math.abs(purchaseLedgerAmount - purchase.baseCost) < 0.01;
+        const matchesLanded = Math.abs(purchaseLedgerAmount - purchase.totalLandedCost) < 0.01;
+        if (!matchesPayable && !matchesBase && !matchesLanded) throw new AppError('Purchase supplier ledger does not match its purchase payable. Review supplier history before deleting.',400);
         purchaseLedgerEntry=purchaseRows[0];
       }
 
@@ -1141,9 +1360,9 @@ export class PurchaseService {
 
       if (purchase.supplierId && purchaseLedgerEntry) {
         const supplier=await tx.supplier.findUniqueOrThrow({where:{id:purchase.supplierId}});
-        const runningBalance=roundMoney(supplier.currentBalance-purchase.totalLandedCost);
+        const runningBalance=roundMoney(supplier.currentBalance-purchaseLedgerAmount);
         await tx.supplier.update({where:{id:supplier.id},data:{currentBalance:runningBalance}});
-        await tx.supplierLedgerEntry.create({data:{supplierId:supplier.id,date:new Date(),type:'ADJUSTMENT',referenceNumber:purchase.purchaseNumber,referenceId:purchase.id,description:`Reversal of purchase ${purchase.purchaseNumber}`,debit:purchase.totalLandedCost,credit:0,runningBalance}});
+        await tx.supplierLedgerEntry.create({data:{supplierId:supplier.id,date:new Date(),type:'ADJUSTMENT',referenceNumber:purchase.purchaseNumber,referenceId:purchase.id,description:`Reversal of purchase ${purchase.purchaseNumber}`,debit:purchaseLedgerAmount,credit:0,runningBalance}});
       }
 
       for (const lot of purchase.lots) {
@@ -1168,9 +1387,10 @@ export class PurchaseService {
     expenseId: string,
     data: {
       category?: string;
-      customName?: string;
+      customName?: string | null;
       amount?: number;
-      notes?: string;
+      date?: string | Date;
+      notes?: string | null;
       userId?: string;
     }
   ) {
@@ -1184,61 +1404,56 @@ export class PurchaseService {
     });
 
     if (!expense) throw new AppError('Lot expense not found', 404);
+    if (expense.isVoided) throw new AppError('Voided expense cannot be edited', 400);
 
     const oldAmount = expense.amount;
-    const newAmount = data.amount !== undefined ? data.amount : oldAmount;
-    if (newAmount <= 0) throw new AppError('Expense amount must be greater than zero', 400);
+    const newAmount = data.amount !== undefined ? roundMoney(data.amount) : oldAmount;
+    if (!Number.isFinite(newAmount) || newAmount <= 0) {
+      throw new AppError('Expense amount must be greater than zero', 400);
+    }
 
-    const capitalDelta = expense.isCapitalized ? roundMoney(newAmount-oldAmount) : 0;
-    if (expense.purchase.totalLandedCost + capitalDelta < expense.purchase.paidAmount) throw new AppError('Expense change would reduce purchase cost below recorded payments',400);
+    const newDate = data.date ? new Date(data.date) : expense.date;
+    if (Number.isNaN(newDate.getTime())) {
+      throw new AppError('Invalid expense date provided', 400);
+    }
+
     const deltaAmount = roundMoney(newAmount - oldAmount);
+    const updatedCategory = data.category?.trim() || expense.category;
 
     const result = await prisma.$transaction(async (tx) => {
       const updatedExpense = await tx.lotExpense.update({
         where: { id: expenseId },
         data: {
-          category: data.category?.trim() || expense.category,
-          customName: data.customName !== undefined ? data.customName : expense.customName,
+          category: updatedCategory,
+          customName: data.customName !== undefined ? (data.customName?.trim() || null) : expense.customName,
           amount: newAmount,
-          notes: data.notes !== undefined ? data.notes : expense.notes,
+          date: newDate,
+          notes: data.notes !== undefined ? (data.notes?.trim() || null) : expense.notes,
         },
       });
 
-      if (deltaAmount !== 0) {
-        const newTotalExpenses = roundMoney(expense.purchase.totalExpenses + capitalDelta);
-        const newTotalLandedCost = roundMoney(expense.purchase.totalLandedCost + capitalDelta);
-        const newBalanceAmount = roundMoney(expense.purchase.balanceAmount + capitalDelta);
-        const newCostPerKg = roundMoney(newTotalLandedCost / (expense.lot.purchasedGrams / 1000));
-
-        await tx.purchase.update({
-          where: { id: expense.purchaseId },
-          data: {
-            totalExpenses: newTotalExpenses,
-            totalLandedCost: newTotalLandedCost,
-            balanceAmount: newBalanceAmount,
-          },
+      if (deltaAmount !== 0 && expense.isCapitalized) {
+        await this.recalculateLotFinancials(tx, expense.lotId, {
+          recordCostAdjustment: true,
+          expenseId: expense.id,
+          adjustmentAmount: deltaAmount,
+          adjustmentDate: newDate,
+          reason: `Lot expense updated: ${updatedCategory} (PKR ${oldAmount} -> PKR ${newAmount})`,
         });
+      }
 
-        await tx.purchaseLot.update({
-          where: { id: expense.lotId },
-          data: {
-            landedCostPerKg: newCostPerKg,
-          },
-        });
-
-        if (expense.isPaid && expense.paymentAccountId) {
-          const account = await tx.financialAccount.findUnique({ where: { id: expense.paymentAccountId } });
-          if (account) {
-            const newAccBal = roundMoney(account.currentBalance - deltaAmount);
-            await tx.financialAccount.update({
-              where: { id: account.id },
-              data: { currentBalance: newAccBal },
-            });
-            await tx.financialTransaction.updateMany({
-              where: { referenceId: expense.id, referenceType: 'LOT_EXPENSE' },
-              data: { amount: newAmount, balanceAfter: newAccBal },
-            });
-          }
+      if (deltaAmount !== 0 && expense.isPaid && expense.paymentAccountId) {
+        const account = await tx.financialAccount.findUnique({ where: { id: expense.paymentAccountId } });
+        if (account) {
+          const newAccBal = roundMoney(account.currentBalance - deltaAmount);
+          await tx.financialAccount.update({
+            where: { id: account.id },
+            data: { currentBalance: newAccBal },
+          });
+          await tx.financialTransaction.updateMany({
+            where: { referenceId: expense.id, referenceType: 'LOT_EXPENSE' },
+            data: { amount: newAmount, balanceAfter: newAccBal, date: newDate },
+          });
         }
       }
 
@@ -1254,7 +1469,7 @@ export class PurchaseService {
     return result;
   }
 
-  static async deleteLotExpense(expenseId: string, userId?: string) {
+  static async deleteLotExpense(expenseId: string, userId?: string, reason?: string) {
     const expense = await prisma.lotExpense.findUnique({
       where: { id: expenseId },
       include: {
@@ -1265,32 +1480,29 @@ export class PurchaseService {
     });
 
     if (!expense) throw new AppError('Lot expense not found', 404);
+    if (expense.isVoided) throw new AppError('Lot expense is already voided', 400);
 
-    if (expense.isCapitalized && expense.purchase.totalLandedCost - expense.amount < expense.purchase.paidAmount) throw new AppError('Cannot delete expense: purchase payments exceed the remaining cost',400);
     const amount = expense.amount;
-    const capitalAmount = expense.isCapitalized ? amount : 0;
 
     await prisma.$transaction(async (tx) => {
-      const newTotalExpenses = Math.max(0, roundMoney(expense.purchase.totalExpenses - capitalAmount));
-      const newTotalLandedCost = roundMoney(expense.purchase.totalLandedCost - capitalAmount);
-      const newBalanceAmount = Math.max(0, roundMoney(expense.purchase.balanceAmount - capitalAmount));
-      const newCostPerKg = roundMoney(newTotalLandedCost / (expense.lot.purchasedGrams / 1000));
-
-      await tx.purchase.update({
-        where: { id: expense.purchaseId },
+      await tx.lotExpense.update({
+        where: { id: expenseId },
         data: {
-          totalExpenses: newTotalExpenses,
-          totalLandedCost: newTotalLandedCost,
-          balanceAmount: newBalanceAmount,
+          isVoided: true,
+          voidedAt: new Date(),
+          voidReason: reason?.trim() || 'Voided by administrator',
         },
       });
 
-      await tx.purchaseLot.update({
-        where: { id: expense.lotId },
-        data: {
-          landedCostPerKg: newCostPerKg,
-        },
-      });
+      if (expense.isCapitalized) {
+        await this.recalculateLotFinancials(tx, expense.lotId, {
+          recordCostAdjustment: true,
+          expenseId: expense.id,
+          adjustmentAmount: -amount,
+          adjustmentDate: new Date(),
+          reason: `Lot expense voided: ${expense.category} (-PKR ${amount})`,
+        });
+      }
 
       if (expense.isPaid && expense.paymentAccountId) {
         const account = await tx.financialAccount.findUnique({ where: { id: expense.paymentAccountId } });
@@ -1300,20 +1512,28 @@ export class PurchaseService {
             where: { id: account.id },
             data: { currentBalance: newAccBal },
           });
-          await tx.financialTransaction.deleteMany({
-            where: { referenceId: expense.id, referenceType: 'LOT_EXPENSE' },
+          await tx.financialTransaction.create({
+            data: {
+              accountId: account.id,
+              type: 'INFLOW',
+              amount,
+              balanceAfter: newAccBal,
+              referenceType: 'LOT_EXPENSE_REVERSAL',
+              referenceId: expense.id,
+              date: new Date(),
+              description: `Reversal of voided lot expense: ${expense.category} for Lot ${expense.lot.lotNumber}`,
+            },
           });
         }
       }
-
-      await tx.lotExpense.delete({ where: { id: expenseId } });
     });
 
-    await logAudit(userId, 'DELETE_LOT_EXPENSE', 'LotExpense', expense.id, {
+    await logAudit(userId, 'VOID_LOT_EXPENSE', 'LotExpense', expense.id, {
       amount,
       category: expense.category,
+      reason: reason?.trim() || 'Voided by administrator',
     });
 
-    return { success: true, message: 'Expense deleted and landed cost recalculated successfully' };
+    return { success: true, message: 'Expense voided and landed cost recalculated successfully' };
   }
 }

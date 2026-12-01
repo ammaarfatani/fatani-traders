@@ -12,6 +12,28 @@ export class ApiError extends Error {
   }
 }
 
+export function formatApiError(err: unknown, fallback: string = 'Request failed'): string {
+  if (err instanceof ApiError) {
+    if (Array.isArray(err.errors) && err.errors.length > 0) {
+      const details = err.errors
+        .map((item: any) => {
+          const msg = item?.message || 'Invalid value';
+          const field = item?.field ? String(item.field) : '';
+          return field ? `${field}: ${msg}` : msg;
+        })
+        .filter(Boolean);
+      if (details.length > 0) {
+        return details.join(' • ');
+      }
+    }
+    return err.message || fallback;
+  }
+  if (err instanceof Error && err.message) {
+    return err.message;
+  }
+  return fallback;
+}
+
 async function request<T>(endpoint: string, options: RequestInit = {}, unwrapData = true): Promise<T> {
   const url = endpoint.startsWith('http') ? endpoint : `/api${endpoint.startsWith('/') ? endpoint : `/${endpoint}`}`;
 

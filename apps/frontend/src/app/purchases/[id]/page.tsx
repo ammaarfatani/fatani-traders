@@ -4,43 +4,26 @@ import React, { useState } from 'react';
 import { useParams, useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { api } from '@/lib/api';
-import { formatPKR, formatWeight, DEFAULT_LOT_EXPENSE_CATEGORIES } from '@fatani/shared';
+import { api, formatApiError } from '@/lib/api';
+import { formatPKR, formatWeight } from '@fatani/shared';
 import {
   ArrowLeft,
-  ShoppingCart,
   Package,
-  Plus,
-  Building2,
-  Clock,
   X,
-  Calculator,
-  CheckCircle,
-  FileText,
   Banknote,
   ArrowUpRight,
-  Calendar,
-  AlertCircle,
   Edit,
   Trash2,
 } from 'lucide-react';
 import { ConfirmDeleteModal } from '@/components/ui/ConfirmDeleteModal';
 import { EditPurchaseModal } from '@/components/purchases/EditPurchaseModal';
-import { EditLotExpenseModal } from '@/components/purchases/EditLotExpenseModal';
+import { LotCostSummaryAndExpenses } from '@/components/purchases/LotCostSummaryAndExpenses';
 
 export default function PurchaseDetailPage() {
   const params = useParams();
   const router = useRouter();
   const queryClient = useQueryClient();
   const id = Array.isArray(params.id) ? params.id[0] : (params.id as string);
-
-  // Landed Expense Modal State
-  const [isExpenseModalOpen, setIsExpenseModalOpen] = useState(false);
-  const [expenseCategory, setExpenseCategory] = useState<string>('Transport');
-  const [customExpenseName, setCustomExpenseName] = useState('');
-  const [expenseAmount, setExpenseAmount] = useState<number | ''>('');
-  const [expenseNotes, setExpenseNotes] = useState('');
-  const [expenseModalError, setExpenseModalError] = useState<string | null>(null);
 
   // Purchase Payment Modal State
   const [isPaymentModalOpen, setIsPaymentModalOpen] = useState(false);
@@ -53,8 +36,6 @@ export default function PurchaseDetailPage() {
   // Edit / Delete State
   const [isEditPurchaseOpen, setIsEditPurchaseOpen] = useState(false);
   const [isDeletePurchaseOpen, setIsDeletePurchaseOpen] = useState(false);
-  const [editingExpense, setEditingExpense] = useState<any | null>(null);
-  const [deletingExpense, setDeletingExpense] = useState<any | null>(null);
 
   const { data: purchase, isLoading, error } = useQuery({
     queryKey: ['purchase', id],
@@ -69,46 +50,20 @@ export default function PurchaseDetailPage() {
     router.push('/purchases');
   };
 
-  const handleDeleteExpense = async () => {
-    if (!deletingExpense) return;
-    await api.delete(`/purchases/expenses/${deletingExpense.id}`);
-    queryClient.invalidateQueries();
-    setDeletingExpense(null);
-  };
-
   const lot = purchase?.lots?.[0];
-
-  const addExpenseMutation = useMutation({
-    mutationFn: (payload: any) =>
-      api.post(`/purchases/lots/${lot.id}/expense`, payload),
-    onSuccess: () => {
-      queryClient.invalidateQueries();
-      setIsExpenseModalOpen(false);
-      setExpenseAmount('');
-      setCustomExpenseName('');
-      setExpenseNotes('');
-      setExpenseModalError(null);
-    },
-    onError: (err: any) => {
-      setExpenseModalError(err.message || 'Failed to add landed expense');
-    },
-  });
 
   const recordPaymentMutation = useMutation({
     mutationFn: (payload: any) => api.post('/payments', payload),
     onSuccess: () => {
       queryClient.invalidateQueries();
-      if (purchase?.supplierId) {
-        queryClient.invalidateQueries();
-      }
       setIsPaymentModalOpen(false);
       setPaymentAmount('');
       setPaymentRef('');
       setPaymentNotes('');
       setPaymentModalError(null);
     },
-    onError: (err: any) => {
-      setPaymentModalError(err.message || 'Failed to record payment');
+    onError: (err: unknown) => {
+      setPaymentModalError(formatApiError(err, 'Failed to record payment'));
     },
   });
 
@@ -141,22 +96,6 @@ export default function PurchaseDetailPage() {
       paymentDate: new Date(paymentDate).toISOString(),
       referenceNumber: paymentRef || purchase.purchaseNumber,
       notes: paymentNotes || undefined,
-    });
-  };
-
-  const handleAddExpenseSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!expenseAmount || Number(expenseAmount) <= 0) {
-      setExpenseModalError('Expense amount must be greater than zero');
-      return;
-    }
-
-    addExpenseMutation.mutate({
-      category: expenseCategory,
-      customName: customExpenseName || undefined,
-      amount: Number(expenseAmount),
-      isCapitalized: true,
-      notes: expenseNotes || undefined,
     });
   };
 
@@ -235,13 +174,13 @@ export default function PurchaseDetailPage() {
           )}
 
           {lot && (
-            <button
-              onClick={() => setIsExpenseModalOpen(true)}
-              className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-brand-deep hover:bg-brand-fabric text-white font-semibold text-xs shadow-sm transition"
+            <Link
+              href={`/inventory/lots/${lot.id}`}
+              className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-brand-muted hover:bg-brand-light text-brand-fabric font-semibold text-xs transition"
             >
-              <Plus className="w-4 h-4" />
-              <span>Add Landed Expense</span>
-            </button>
+              <Package className="w-3.5 h-3.5" />
+              <span>Stock Lot Page</span>
+            </Link>
           )}
 
           <button
@@ -265,21 +204,21 @@ export default function PurchaseDetailPage() {
       </div>
 
       {/* Primary Financial Overview Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-4 gap-3.5">
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3.5">
         <div className="bg-white p-4 rounded-2xl border border-brand-muted shadow-subtle">
           <span className="text-[10px] font-bold uppercase tracking-wider text-gray-400 block mb-1">
             Base Purchase Cost
           </span>
           <p className="text-xl font-extrabold text-brand-charcoal">{formatPKR(purchase.baseCost)}</p>
-          <p className="text-[11px] text-gray-500 mt-0.5">Weight × Rate</p>
+          <p className="text-[11px] text-gray-500 mt-0.5">Gross Weight × Purchase Rate</p>
         </div>
 
         <div className="bg-white p-4 rounded-2xl border border-brand-muted shadow-subtle">
           <span className="text-[10px] font-bold uppercase tracking-wider text-gray-400 block mb-1">
-            Additional Expenses
+            Stock Expenses
           </span>
           <p className="text-xl font-extrabold text-emerald-700">{formatPKR(purchase.totalExpenses || 0)}</p>
-          <p className="text-[11px] text-gray-500 mt-0.5">Transport, labor, packaging</p>
+          <p className="text-[11px] text-gray-500 mt-0.5">Transport, loading, labour</p>
         </div>
 
         <div className="bg-brand-deep text-white p-4 rounded-2xl shadow-subtle">
@@ -287,128 +226,28 @@ export default function PurchaseDetailPage() {
             Total Landed Cost
           </span>
           <p className="text-xl font-extrabold text-white">{formatPKR(purchase.totalLandedCost)}</p>
-          <p className="text-[11px] text-brand-light/70 mt-0.5">
-            Landed Rate: {formatPKR(lot?.landedCostPerKg || 0)} / KG
+          <p className="text-[11px] text-brand-accent font-bold mt-0.5">
+            Actual / KG: {formatPKR(lot?.landedCostPerKg || 0)}
           </p>
         </div>
 
         <div className="bg-white p-4 rounded-2xl border border-brand-muted shadow-subtle">
           <span className="text-[10px] font-bold uppercase tracking-wider text-amber-700 block mb-1">
-            Remaining Payable
+            Supplier Payable
           </span>
           <p className="text-xl font-extrabold text-amber-700">{formatPKR(purchase.balanceAmount || 0)}</p>
           <p className="text-[11px] text-gray-500 mt-0.5">Paid: {formatPKR(purchase.paidAmount || 0)}</p>
         </div>
       </div>
 
-      {/* Lot & Fabric Specifications */}
+      {/* Unified Lot Weight Breakdown, Landed Cost Summary & Stock-Specific Expenses */}
       {lot && (
-        <div className="bg-white p-5 sm:p-6 rounded-2xl border border-brand-muted shadow-subtle space-y-4">
-          <div className="flex items-center justify-between pb-3 border-b border-gray-100">
-            <div className="flex items-center gap-2">
-              <Package className="w-5 h-5 text-brand-fabric" />
-              <h2 className="font-bold text-base text-brand-charcoal">Fabric Lot Details</h2>
-            </div>
-            <span
-              className={`text-xs px-2.5 py-1 rounded-full font-bold ${
-                lot.status === 'ACTIVE'
-                  ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
-                  : 'bg-gray-100 text-gray-600'
-              }`}
-            >
-              {lot.status}
-            </span>
-          </div>
-
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 text-xs">
-            <div>
-              <span className="text-gray-400 block mb-0.5">Fabric Name</span>
-              <p className="font-bold text-brand-charcoal text-sm">{fabricName}</p>
-            </div>
-            <div>
-              <span className="text-gray-400 block mb-0.5">Initial Weight</span>
-              <p className="font-bold text-brand-charcoal text-sm font-mono">{formatWeight(lot.purchasedGrams)}</p>
-            </div>
-            <div>
-              <span className="text-gray-400 block mb-0.5">Available In Stock</span>
-              <p className="font-bold text-emerald-700 text-sm font-mono">{formatWeight(lot.availableGrams)}</p>
-            </div>
-            <div>
-              <span className="text-gray-400 block mb-0.5">Purchase Rate</span>
-              <p className="font-bold text-brand-charcoal text-sm font-mono">Rs. {lot.purchaseRatePerKg.toLocaleString()} / KG</p>
-            </div>
-          </div>
-        </div>
+        <LotCostSummaryAndExpenses
+          lot={lot}
+          purchase={purchase}
+          showWeightAndCostCards={true}
+        />
       )}
-
-      {/* Landed Expenses Breakdown Table */}
-      <div className="bg-white p-5 sm:p-6 rounded-2xl border border-brand-muted shadow-subtle space-y-4">
-        <div className="flex items-center justify-between pb-3 border-b border-gray-100">
-          <div className="flex items-center gap-2">
-            <Calculator className="w-5 h-5 text-brand-fabric" />
-            <h2 className="font-bold text-base text-brand-charcoal">Additional Expenses Breakdown</h2>
-          </div>
-          {lot && (
-            <button
-              onClick={() => setIsExpenseModalOpen(true)}
-              className="text-xs font-semibold text-brand-fabric hover:text-brand-accent flex items-center gap-1"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              <span>Add Expense</span>
-            </button>
-          )}
-        </div>
-
-        {!lot?.expenses || lot.expenses.length === 0 ? (
-          <p className="text-xs text-gray-400 py-4 text-center">
-            No additional expenses recorded for this purchase.
-          </p>
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-xs">
-              <thead>
-                <tr className="border-b border-gray-100 text-gray-400 text-left font-bold uppercase tracking-wider text-[10px]">
-                  <th className="py-2.5">Category</th>
-                  <th className="py-2.5">Payee / Description</th>
-                  <th className="py-2.5">Notes</th>
-                  <th className="py-2.5 text-right">Amount (PKR)</th>
-                  <th className="py-2.5 text-right w-20">Actions</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-gray-100">
-                {lot.expenses.map((exp: any) => (
-                  <tr key={exp.id} className="hover:bg-brand-light/30">
-                    <td className="py-3 font-semibold text-brand-charcoal">{exp.category}</td>
-                    <td className="py-3 text-gray-600">{exp.customName || '-'}</td>
-                    <td className="py-3 text-gray-500">{exp.notes || '-'}</td>
-                    <td className="py-3 text-right font-bold text-brand-charcoal">
-                      {formatPKR(exp.amount)}
-                    </td>
-                    <td className="py-3 text-right">
-                      <div className="flex items-center justify-end gap-1.5">
-                        <button
-                          onClick={() => setEditingExpense(exp)}
-                          className="p-1.5 rounded-lg text-gray-400 hover:text-brand-fabric hover:bg-brand-light transition"
-                          title="Edit Expense"
-                        >
-                          <Edit className="w-3.5 h-3.5" />
-                        </button>
-                        <button
-                          onClick={() => setDeletingExpense(exp)}
-                          className="p-1.5 rounded-lg text-gray-400 hover:text-red-600 hover:bg-red-50 transition"
-                          title="Delete Expense"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </div>
 
       {/* Linked Payment Transactions History Section */}
       <div className="bg-white p-5 sm:p-6 rounded-2xl border border-brand-muted shadow-subtle space-y-4">
@@ -607,102 +446,6 @@ export default function PurchaseDetailPage() {
         </div>
       )}
 
-      {/* Add Landed Expense Modal */}
-      {isExpenseModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs animate-in fade-in duration-200">
-          <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-2xl border border-brand-muted space-y-4">
-            <div className="flex items-center justify-between pb-3 border-b border-gray-100">
-              <div className="flex items-center gap-2">
-                <Calculator className="w-5 h-5 text-brand-fabric" />
-                <h3 className="font-bold text-base text-brand-charcoal">Add Landed Expense</h3>
-              </div>
-              <button
-                onClick={() => setIsExpenseModalOpen(false)}
-                className="p-1.5 rounded-lg text-gray-400 hover:text-gray-600 hover:bg-gray-100"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            {expenseModalError && (
-              <div className="p-3 bg-red-50 border border-red-200 rounded-xl text-red-700 text-xs">
-                {expenseModalError}
-              </div>
-            )}
-
-            <form onSubmit={handleAddExpenseSubmit} className="space-y-4 text-xs">
-              <div>
-                <label className="font-semibold text-gray-700 block mb-1">Expense Category *</label>
-                <select
-                  value={expenseCategory}
-                  onChange={(e) => setExpenseCategory(e.target.value)}
-                  className="w-full px-3 py-2 border border-brand-muted rounded-xl focus:outline-none focus:ring-2 focus:ring-brand-fabric bg-white"
-                >
-                  {DEFAULT_LOT_EXPENSE_CATEGORIES.map((cat) => (
-                    <option key={cat} value={cat}>
-                      {cat}
-                    </option>
-                  ))}
-                  <option value="Other">Other Custom</option>
-                </select>
-              </div>
-
-              <div>
-                <label className="font-semibold text-gray-700 block mb-1">Payee / Description</label>
-                <input
-                  type="text"
-                  value={customExpenseName}
-                  onChange={(e) => setCustomExpenseName(e.target.value)}
-                  placeholder="e.g. Mazdoor union loading, Suzuki transport"
-                  className="w-full px-3 py-2 border border-brand-muted rounded-xl focus:outline-none focus:ring-2 focus:ring-brand-fabric"
-                />
-              </div>
-
-              <div>
-                <label className="font-bold text-brand-charcoal block mb-1">Amount (PKR) *</label>
-                <input
-                  type="number"
-                  required
-                  min={1}
-                  value={expenseAmount}
-                  onChange={(e) => setExpenseAmount(e.target.value === '' ? '' : Number(e.target.value))}
-                  placeholder="e.g. 5000"
-                  className="w-full px-3.5 py-2.5 border border-brand-muted rounded-xl text-sm font-bold text-brand-charcoal focus:outline-none focus:ring-2 focus:ring-brand-fabric"
-                />
-              </div>
-
-              <div>
-                <label className="font-semibold text-gray-700 block mb-1">Notes (Optional)</label>
-                <input
-                  type="text"
-                  value={expenseNotes}
-                  onChange={(e) => setExpenseNotes(e.target.value)}
-                  placeholder="Optional notes"
-                  className="w-full px-3 py-2 border border-brand-muted rounded-xl focus:outline-none focus:ring-2 focus:ring-brand-fabric"
-                />
-              </div>
-
-              <div className="flex items-center justify-end gap-2 pt-2 border-t border-gray-100">
-                <button
-                  type="button"
-                  onClick={() => setIsExpenseModalOpen(false)}
-                  className="px-4 py-2 rounded-xl bg-gray-100 hover:bg-gray-200 text-gray-700 font-semibold"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={addExpenseMutation.isPending}
-                  className="px-5 py-2 rounded-xl bg-brand-deep hover:bg-brand-fabric text-white font-bold shadow-sm transition disabled:opacity-50"
-                >
-                  {addExpenseMutation.isPending ? 'Capitalizing...' : 'Capitalize Expense'}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-
       {/* Edit Purchase Modal */}
       {purchase && (
         <EditPurchaseModal
@@ -711,7 +454,6 @@ export default function PurchaseDetailPage() {
           purchase={purchase}
           suppliers={suppliers}
           onSuccess={() => {
-            queryClient.invalidateQueries();
             queryClient.invalidateQueries();
           }}
         />
@@ -729,40 +471,13 @@ export default function PurchaseDetailPage() {
           consequences={[
             `Removes purchase record ${purchase.purchaseNumber} and associated lot #${lot?.lotNumber || ''}.`,
             `Restores/removes the added inventory weight of ${lot ? formatWeight(lot.purchasedGrams) : ''}.`,
-            `Reverses supplier payable balance of ${formatPKR(purchase.totalLandedCost)}.`,
+            `Reverses supplier payable balance of ${formatPKR(purchase.paidAmount + purchase.balanceAmount)}.`,
             'Fully purchase-only payments are voided, their account/supplier balances are reversed, and payment/ledger audit history is retained.',
             'Payments shared with other purchases remain active; only their allocation to this purchase is detached. Deletion is blocked if sales, returns, or payment/account ledger mismatches are found.',
           ]}
           confirmButtonText="Delete Purchase"
         />
       )}
-
-      {/* Edit Landed Expense Modal */}
-      <EditLotExpenseModal
-        isOpen={!!editingExpense}
-        onClose={() => setEditingExpense(null)}
-        expense={editingExpense}
-        onSuccess={() => {
-          queryClient.invalidateQueries();
-          queryClient.invalidateQueries();
-        }}
-      />
-
-      {/* Delete Landed Expense Confirmation Modal */}
-      <ConfirmDeleteModal
-        isOpen={!!deletingExpense}
-        onClose={() => setDeletingExpense(null)}
-        onConfirm={handleDeleteExpense}
-        title="Delete Landed Expense"
-        description="Are you sure you want to delete this additional landed cost expense?"
-        itemIdentifier={deletingExpense ? `${deletingExpense.category} - ${formatPKR(deletingExpense.amount)}` : ''}
-        consequences={[
-          'Removes this expense from the lot cost breakdown.',
-          'Recalculates the landed cost per KG for this purchase lot.',
-          'Adjusts the total landed cost and outstanding balance payable.',
-        ]}
-        confirmButtonText="Delete Expense"
-      />
     </div>
   );
 }

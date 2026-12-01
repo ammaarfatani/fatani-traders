@@ -400,12 +400,17 @@ export default function NewSalePage() {
 
                 {/* Internal Landed Cost Reference (Private to Admin) */}
                 {it.lot && (
-                  <div className="mt-1 flex items-center justify-between text-[11px] text-slate-500">
+                  <div className="mt-1 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
                     <span>
                       Stock Available: <strong className="text-slate-800">{formatWeight(it.lot.availableGrams)}</strong>
                     </span>
-                    <span className="text-indigo-600 font-medium">
-                      (Internal Cost: {formatPKR(it.lot.landedCostPerKg)}/KG)
+                    <span className="text-indigo-700 font-semibold">
+                      Purchased: {formatPKR(it.lot.purchaseRatePerKg)}/KG • Actual Landed: {formatPKR(it.lot.landedCostPerKg)}/KG
+                      {Number(it.sellingRatePerKg) > 0 && (
+                        <span className="ml-1.5 text-emerald-700">
+                          (Margin: {formatPKR(Number(it.sellingRatePerKg) - (it.lot.landedCostPerKg || 0))}/KG)
+                        </span>
+                      )}
                     </span>
                   </div>
                 )}

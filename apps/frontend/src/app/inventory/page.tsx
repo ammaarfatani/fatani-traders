@@ -15,6 +15,7 @@ import {
   X,
   SlidersHorizontal,
   ChevronRight,
+  Info,
 } from 'lucide-react';
 
 export default function InventoryReportPage() {
@@ -22,6 +23,7 @@ export default function InventoryReportPage() {
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
   const [isAdjustModalOpen, setIsAdjustModalOpen] = useState(false);
+  const [showCostInfo, setShowCostInfo] = useState(false);
 
   // Adjustment Form State
   const [selectedLotId, setSelectedLotId] = useState('');
@@ -172,7 +174,43 @@ export default function InventoryReportPage() {
           <option value="ACTIVE">Active Lots Only</option>
           <option value="DEPLETED">Depleted Lots</option>
         </select>
+
+        <button
+          type="button"
+          onClick={() => setShowCostInfo((prev) => !prev)}
+          title="Difference between Purchase Rate and Actual Landed Cost"
+          className="inline-flex items-center justify-center gap-1.5 px-3 py-2.5 bg-white border border-brand-muted rounded-xl text-xs font-semibold text-brand-fabric hover:bg-brand-light shadow-subtle transition"
+        >
+          <Info className="w-4 h-4" />
+          <span className="sm:hidden lg:inline">Rate Guide</span>
+        </button>
       </div>
+
+      {showCostInfo && (
+        <div
+          role="note"
+          className="bg-brand-light/70 border border-brand-muted rounded-2xl p-4 text-xs text-brand-charcoal flex items-start justify-between gap-3"
+        >
+          <div className="space-y-1">
+            <p className="font-bold flex items-center gap-1.5 text-brand-deep">
+              <Info className="w-3.5 h-3.5 text-brand-fabric" />
+              <span>Purchase Rate / KG vs. Actual Landed Cost / KG</span>
+            </p>
+            <p className="text-gray-600 leading-relaxed">
+              <strong>Purchase Rate / KG</strong> is the supplier&apos;s original mill price per KG on gross weight.{' '}
+              <strong>Actual Landed Cost / KG</strong> = (Total Purchase Cost + Stock Expenses) ÷ Net Usable Weight (after packaging &amp; wastage). Sales margin and stock valuation always use Actual Landed Cost / KG.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setShowCostInfo(false)}
+            className="p-1 rounded-lg text-gray-500 hover:bg-white"
+            aria-label="Close guide"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
 
       {/* Lots List */}
       {isLoading ? (
@@ -186,50 +224,91 @@ export default function InventoryReportPage() {
         </div>
       ) : (
         <div className="space-y-3">
-          {lotRows.map((lot: any) => (
-            <Link
-              key={lot.id}
-              href={`/inventory/lots/${lot.id}`}
-              className="block bg-white p-4 sm:p-5 rounded-2xl border border-brand-muted hover:border-brand-fabric/50 transition shadow-subtle active:scale-[0.99]"
-            >
-              <div className="flex items-start justify-between gap-3">
-                <div className="flex-1 min-w-0">
-                  <div className="flex items-center gap-2">
-                    <span className="font-bold text-sm text-brand-charcoal font-mono">{lot.lotNumber}</span>
-                    <span
-                      className={`text-[10px] px-2 py-0.5 rounded-full font-bold ${
-                        lot.status === 'ACTIVE'
-                          ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
-                          : 'bg-gray-100 text-gray-600'
-                      }`}
-                    >
-                      {lot.status}
+          {lotRows.map((lot: any) => {
+            const wastageGrams = lot.wastageGrams || 0;
+            const additionalPerKg = (lot.landedCostPerKg || 0) - (lot.purchaseRatePerKg || 0);
+            return (
+              <Link
+                key={lot.id}
+                href={`/inventory/lots/${lot.id}`}
+                className="block bg-white p-4 sm:p-5 rounded-2xl border border-brand-muted hover:border-brand-fabric/50 transition shadow-subtle active:scale-[0.99]"
+              >
+                <div className="flex items-start justify-between gap-3">
+                  <div className="flex-1 min-w-0">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="font-bold text-sm text-brand-charcoal font-mono">{lot.lotNumber}</span>
+                      <span
+                        className={`text-[10px] px-2 py-0.5 rounded-full font-bold ${
+                          lot.status === 'ACTIVE'
+                            ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                            : 'bg-gray-100 text-gray-600'
+                        }`}
+                      >
+                        {lot.status}
+                      </span>
+                      {wastageGrams > 0 && (
+                        <span className="text-[10px] px-2 py-0.5 rounded-full font-semibold bg-amber-50 text-amber-800 border border-amber-200">
+                          Wastage: {formatWeight(wastageGrams)}
+                        </span>
+                      )}
+                    </div>
+
+                    <p className="text-xs font-semibold text-brand-charcoal mt-1 truncate">
+                      {lot.product?.name}
+                    </p>
+
+                    <p className="text-[11px] text-gray-500 mt-0.5">
+                      Usable: {formatWeight(lot.usableGrams ?? lot.purchasedGrams)} • Sold: {formatWeight(lot.soldGrams)}
+                    </p>
+                  </div>
+
+                  <div className="text-right shrink-0">
+                    <p className="text-base font-extrabold text-brand-charcoal">
+                      {formatWeight(lot.availableGrams)}
+                    </p>
+                    <p className="text-[11px] text-gray-400">
+                      Available Stock
+                    </p>
+                  </div>
+                </div>
+
+                {/* Purchase Rate vs Actual Landed Cost Bar (Desktop + Clean Mobile Layout) */}
+                <div className="mt-3 pt-2.5 border-t border-gray-100 grid grid-cols-2 sm:grid-cols-3 gap-2 text-[11px]">
+                  <div title="Original mill/supplier rate on gross purchased weight">
+                    <span className="text-gray-400 block text-[10px] uppercase font-semibold">Purchase Rate / KG</span>
+                    <span className="font-bold text-brand-charcoal font-mono">
+                      {formatPKR(lot.purchaseRatePerKg)}
                     </span>
                   </div>
 
-                  <p className="text-xs font-semibold text-brand-charcoal mt-1 truncate">
-                    {lot.product?.name}
-                  </p>
+                  <div
+                    className="text-right sm:text-left"
+                    title="Total Landed Cost (Purchase + Stock Expenses) divided by Net Usable Weight"
+                  >
+                    <span className="text-gray-400 block text-[10px] uppercase font-semibold flex items-center justify-end sm:justify-start gap-1">
+                      <span>Actual Landed / KG</span>
+                      <Info className="w-3 h-3 text-emerald-600 hidden sm:inline" />
+                    </span>
+                    <span className="font-extrabold text-emerald-700 font-mono">
+                      {formatPKR(lot.landedCostPerKg)}
+                    </span>
+                    {additionalPerKg > 0.01 && (
+                      <span className="text-[10px] text-emerald-700/80 ml-1">
+                        (+{formatPKR(additionalPerKg, false)})
+                      </span>
+                    )}
+                  </div>
 
-                  <p className="text-xs text-gray-500 mt-0.5">
-                    Purchased: {formatWeight(lot.purchasedGrams)} • Sold: {formatWeight(lot.soldGrams)}
-                  </p>
+                  <div className="col-span-2 sm:col-span-1 flex sm:block items-center justify-between sm:text-right pt-1 sm:pt-0 border-t sm:border-t-0 border-gray-50">
+                    <span className="text-gray-400 text-[10px] uppercase font-semibold sm:block">Stock Value / Total Landed</span>
+                    <span className="font-bold text-brand-charcoal font-mono">
+                      {formatPKR(lot.inventoryValue)}
+                    </span>
+                  </div>
                 </div>
-
-                <div className="text-right shrink-0">
-                  <p className="text-base font-extrabold text-brand-charcoal">
-                    {formatWeight(lot.availableGrams)}
-                  </p>
-                  <p className="text-xs font-semibold text-emerald-700">
-                    Cost: {formatPKR(lot.landedCostPerKg)} / KG
-                  </p>
-                  <p className="text-[10px] text-gray-400 mt-1">
-                    Value: {formatPKR(lot.inventoryValue)}
-                  </p>
-                </div>
-              </div>
-            </Link>
-          ))}
+              </Link>
+            );
+          })}
         </div>
       )}
 

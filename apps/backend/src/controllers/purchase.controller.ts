@@ -1,6 +1,21 @@
 import { Request, Response, NextFunction } from 'express';
 import { PurchaseService } from '../services/purchase.service';
-import { PurchaseCreateSchema, PurchaseUpdateSchema, PostPurchaseExpenseSchema } from '@fatani/shared';
+import {
+  PurchaseCreateSchema,
+  PurchaseUpdateSchema,
+  PostPurchaseExpenseSchema,
+  LotExpenseUpdateSchema,
+} from '@fatani/shared';
+import { AppError } from '../middleware/errorHandler';
+
+const OBJECT_ID_REGEX = /^[0-9a-fA-F]{24}$/;
+
+function assertValidId(id: string, label: string): string {
+  if (!id || !OBJECT_ID_REGEX.test(id)) {
+    throw new AppError(`Invalid ${label} ID format`, 400);
+  }
+  return id;
+}
 
 export class PurchaseController {
   static async create(req: Request, res: Response, next: NextFunction) {
@@ -23,7 +38,8 @@ export class PurchaseController {
 
   static async addExpense(req: Request, res: Response, next: NextFunction) {
     try {
-      const lotId = Array.isArray(req.params.lotId) ? req.params.lotId[0] : req.params.lotId;
+      const rawLotId = Array.isArray(req.params.lotId) ? req.params.lotId[0] : req.params.lotId;
+      const lotId = assertValidId(rawLotId, 'stock lot');
       const validated = PostPurchaseExpenseSchema.parse(req.body);
       const result = await PurchaseService.addPostPurchaseExpense({
         ...validated,
@@ -33,7 +49,9 @@ export class PurchaseController {
 
       return res.status(200).json({
         success: true,
-        message: 'Expense added to lot and landed cost updated successfully',
+        message: result.deduplicated
+          ? 'Expense already recorded for this request'
+          : 'Expense added to lot and landed cost updated successfully',
         data: result,
       });
     } catch (err) {
@@ -132,9 +150,11 @@ export class PurchaseController {
 
   static async updateExpense(req: Request, res: Response, next: NextFunction) {
     try {
-      const expenseId = Array.isArray(req.params.expenseId) ? req.params.expenseId[0] : req.params.expenseId;
+      const rawExpenseId = Array.isArray(req.params.expenseId) ? req.params.expenseId[0] : req.params.expenseId;
+      const expenseId = assertValidId(rawExpenseId, 'lot expense');
+      const validated = LotExpenseUpdateSchema.parse(req.body);
       const result = await PurchaseService.updateLotExpense(expenseId, {
-        ...req.body,
+        ...validated,
         userId: req.user?.id,
       });
       return res.status(200).json({
@@ -149,8 +169,10 @@ export class PurchaseController {
 
   static async deleteExpense(req: Request, res: Response, next: NextFunction) {
     try {
-      const expenseId = Array.isArray(req.params.expenseId) ? req.params.expenseId[0] : req.params.expenseId;
-      const result = await PurchaseService.deleteLotExpense(expenseId, req.user?.id);
+      const rawExpenseId = Array.isArray(req.params.expenseId) ? req.params.expenseId[0] : req.params.expenseId;
+      const expenseId = assertValidId(rawExpenseId, 'lot expense');
+      const reason = typeof req.body?.reason === 'string' ? req.body.reason : undefined;
+      const result = await PurchaseService.deleteLotExpense(expenseId, req.user?.id, reason);
       return res.status(200).json({
         success: true,
         message: result.message,

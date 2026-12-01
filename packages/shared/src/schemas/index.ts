@@ -64,13 +64,16 @@ export const FinancialAccountSchema = z.object({
 
 export const LotExpenseRowSchema = z.object({
   category: z.string().trim().min(1, 'Expense category is required'),
-  customName: z.string().optional(),
-  amount: z.number().positive('Expense amount must be greater than zero'),
+  customName: z.string().trim().optional(),
+  amount: z.number().finite('Expense amount must be a valid number').positive('Expense amount must be greater than zero'),
   isCapitalized: z.boolean().default(true),
   isPaid: z.boolean().default(false),
   paymentAccountId: z.string().optional().nullable(),
-  date: z.string().or(z.date()).optional(),
-  notes: z.string().optional(),
+  date: z.union([z.string().trim().min(1, 'Expense date is required'), z.date()]).refine(
+    (val) => !Number.isNaN(new Date(val).getTime()),
+    'Please provide a valid expense date'
+  ).optional(),
+  notes: z.string().trim().optional(),
 });
 
 export const PurchaseCreateSchema = z.object({
@@ -81,9 +84,11 @@ export const PurchaseCreateSchema = z.object({
   purchaseNumber: z.string().optional(),
   invoiceRefNumber: z.string().optional(),
   // Supports decimal kg (e.g. 2.5) and optional extra grams (e.g. 200)
-  weightKg: z.number().positive('Weight in KG must be greater than 0'),
+  weightKg: z.number().finite('Weight must be a valid number').positive('Weight in KG must be greater than 0'),
   weightGrams: z.number().int().min(0).default(0),
-  purchaseRatePerKg: z.number().positive('Purchase rate per KG must be greater than 0'),
+  wastageKg: z.number().finite('Wastage weight must be a valid number').min(0, 'Packaging/wastage weight cannot be negative').default(0),
+  wastageGrams: z.number().int().min(0, 'Extra wastage grams cannot be negative').max(999, 'Extra wastage grams must be 0-999').default(0),
+  purchaseRatePerKg: z.number().finite('Purchase rate must be a valid number').positive('Purchase rate per KG must be greater than 0'),
   expenses: z.array(LotExpenseRowSchema).default([]),
   supplierPaymentAmount: z.number().min(0).default(0),
   paymentAccountId: z.string().optional().nullable(),
@@ -95,9 +100,11 @@ export const PurchaseUpdateSchema = z.object({
   supplierId: z.string().optional().nullable(),
   purchaseDate: z.string().or(z.date()).optional(),
   invoiceRefNumber: z.string().optional().nullable(),
-  weightKg: z.number().positive('Weight in KG must be greater than 0').optional(),
+  weightKg: z.number().finite('Weight must be a valid number').positive('Weight in KG must be greater than 0').optional(),
   weightGrams: z.number().int().min(0).max(999).default(0).optional(),
-  purchaseRatePerKg: z.number().positive('Purchase rate per KG must be greater than 0').optional(),
+  wastageKg: z.number().finite('Wastage weight must be a valid number').min(0, 'Packaging/wastage weight cannot be negative').optional(),
+  wastageGrams: z.number().int().min(0, 'Extra wastage grams cannot be negative').max(999, 'Extra wastage grams must be 0-999').optional(),
+  purchaseRatePerKg: z.number().finite('Purchase rate must be a valid number').positive('Purchase rate per KG must be greater than 0').optional(),
   expenses: z.array(LotExpenseRowSchema).optional(),
   immediatePayment: z.number().min(0).optional(),
   notes: z.string().optional().nullable(),
@@ -105,13 +112,28 @@ export const PurchaseUpdateSchema = z.object({
 
 export const PostPurchaseExpenseSchema = z.object({
   category: z.string().trim().min(1, 'Expense category is required'),
-  customName: z.string().optional(),
-  amount: z.number().positive('Expense amount must be greater than 0'),
+  customName: z.string().trim().optional(),
+  amount: z.number().finite('Expense amount must be a valid number').positive('Expense amount must be greater than 0'),
   isCapitalized: z.boolean().default(true),
   isPaid: z.boolean().default(false),
   paymentAccountId: z.string().optional().nullable(),
-  date: z.string().or(z.date()),
-  notes: z.string().optional(),
+  date: z.union([z.string().trim().min(1, 'Expense date is required'), z.date()]).refine(
+    (val) => !Number.isNaN(new Date(val).getTime()),
+    'Please provide a valid expense date'
+  ),
+  notes: z.string().trim().optional(),
+  clientRequestId: z.string().trim().max(120).optional(),
+});
+
+export const LotExpenseUpdateSchema = z.object({
+  category: z.string().trim().min(1, 'Expense category is required').optional(),
+  customName: z.string().trim().optional().nullable(),
+  amount: z.number().finite('Expense amount must be a valid number').positive('Expense amount must be greater than 0').optional(),
+  date: z.union([z.string().trim().min(1, 'Expense date is required'), z.date()]).refine(
+    (val) => !Number.isNaN(new Date(val).getTime()),
+    'Please provide a valid expense date'
+  ).optional(),
+  notes: z.string().trim().optional().nullable(),
 });
 
 export const SaleItemSchema = z.object({

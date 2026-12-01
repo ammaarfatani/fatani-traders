@@ -149,6 +149,7 @@ model PurchaseLot {
   purchaseId        String                @db.ObjectId
   productId         String                @db.ObjectId
   purchasedGrams    Int
+  wastageGrams      Int                   @default(0)
   availableGrams    Int
   soldGrams         Int                   @default(0)
   returnedGrams     Int                   @default(0)
@@ -184,24 +185,39 @@ model LotExpense {
   paymentAccountId String?           @db.ObjectId
   date             DateTime          @default(now())
   notes            String?
+  isVoided         Boolean           @default(false)
+  voidedAt         DateTime?
+  voidReason       String?
+  clientRequestId  String?
   createdAt        DateTime          @default(now())
+  updatedAt        DateTime?         @updatedAt
   purchase         Purchase          @relation(fields: [purchaseId], references: [id])
   lot              PurchaseLot       @relation(fields: [lotId], references: [id])
   paymentAccount   FinancialAccount? @relation(fields: [paymentAccountId], references: [id])
 
   @@index([lotId])
   @@index([purchaseId])
+  @@index([lotId, clientRequestId])
 }
 
 model CostAdjustment {
   id                       String      @id @default(auto()) @map("_id") @db.ObjectId
   lotId                    String      @db.ObjectId
+  expenseId                String?     @db.ObjectId
   previousLandedCostPerKg  Float
   newLandedCostPerKg       Float
   adjustmentAmount         Float
+  soldGramsAtTime          Int         @default(0)
+  usableGramsAtTime        Int         @default(0)
+  soldPortionAmount        Float       @default(0)
+  unsoldPortionAmount      Float       @default(0)
+  adjustmentDate           DateTime    @default(now())
   reason                   String
   createdAt                DateTime    @default(now())
   lot                      PurchaseLot @relation(fields: [lotId], references: [id])
+
+  @@index([lotId, createdAt])
+  @@index([adjustmentDate])
 }
 
 model Sale {

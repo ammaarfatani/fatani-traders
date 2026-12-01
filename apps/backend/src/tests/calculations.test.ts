@@ -107,11 +107,12 @@ describe('Monetary Precision & Landed Cost Calculations', () => {
     expect(recalc.newCostPerKg).toBe(128);
   });
 
-  it('ignores non-capitalized operating expenses in lot landed cost', () => {
+  it('ignores non-capitalized and voided expenses in lot landed cost', () => {
     const weightGrams = kgAndGramsToGrams(1000, 0);
     const ratePerKg = 200;
     const expenses = [
-      { category: 'Transport', amount: 4000, isCapitalized: true },
+      { category: 'Transportation', amount: 4000, isCapitalized: true },
+      { category: 'Loading charges', amount: 1500, isCapitalized: true, isVoided: true },
       { category: 'Staff Chai', amount: 500, isCapitalized: false }, // Operating, should not capitalize
     ];
 
@@ -120,5 +121,57 @@ describe('Monetary Precision & Landed Cost Calculations', () => {
     expect(result.totalAdditionalExpenses).toBe(4000);
     expect(result.totalLandedCost).toBe(204000);
     expect(result.actualCostPerKg).toBe(204);
+  });
+
+  it('calculates real textile business example with packaging/wastage and incremental expenses', () => {
+    // Gross weight: 3,670 KG, Original rate: PKR 1,015/KG
+    // Packaging & wastage: 282 KG -> Usable weight: 3,388 KG
+    // Transport expense: PKR 7,000
+    const purchasedGrams = kgAndGramsToGrams(3670, 0);
+    const wastageGrams = kgAndGramsToGrams(282, 0);
+    const ratePerKg = 1015;
+
+    const first = calculateLandedCost(
+      purchasedGrams,
+      ratePerKg,
+      [{ category: 'Transportation', amount: 7000, isCapitalized: true }],
+      wastageGrams
+    );
+
+    expect(first.purchasedKg).toBe(3670);
+    expect(first.wastageKg).toBe(282);
+    expect(first.usableKg).toBe(3388);
+    expect(first.basePurchaseCost).toBe(3725050);
+    expect(first.totalAdditionalExpenses).toBe(7000);
+    expect(first.totalLandedCost).toBe(3732050);
+    expect(first.actualCostPerKg).toBeCloseTo(1101.55, 2);
+    expect(first.additionalCostPerKg).toBeCloseTo(86.55, 2);
+
+    // Add another expense of PKR 3,000
+    const second = calculateLandedCost(
+      purchasedGrams,
+      ratePerKg,
+      [
+        { category: 'Transportation', amount: 7000, isCapitalized: true },
+        { category: 'Labour charges', amount: 3000, isCapitalized: true },
+      ],
+      wastageGrams
+    );
+
+    expect(second.totalAdditionalExpenses).toBe(10000);
+    expect(second.totalLandedCost).toBe(3735050);
+    expect(second.actualCostPerKg).toBeCloseTo(1102.44, 2);
+    expect(second.additionalCostPerKg).toBeCloseTo(87.44, 2);
+
+    // Verify recalculateLotCostWithAdjustment produces exact matching result
+    const recalc = recalculateLotCostWithAdjustment(
+      purchasedGrams,
+      first.totalLandedCost,
+      3000,
+      wastageGrams
+    );
+    expect(recalc.usableGrams).toBe(3388000);
+    expect(recalc.newTotalLandedCost).toBe(3735050);
+    expect(recalc.newCostPerKg).toBeCloseTo(1102.44, 2);
   });
 });

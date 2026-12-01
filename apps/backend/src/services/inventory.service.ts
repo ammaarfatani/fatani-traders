@@ -4,6 +4,23 @@ import { gramsToKg, roundMoney } from '@fatani/shared';
 import { logAudit } from '../middleware/audit';
 
 export class InventoryService {
+  private static enrichLot<T extends { purchasedGrams: number; wastageGrams?: number | null; availableGrams: number; soldGrams: number; purchaseRatePerKg: number; landedCostPerKg: number }>(lot: T) {
+    const wastageGrams = lot.wastageGrams || 0;
+    const usableGrams = Math.max(0, lot.purchasedGrams - wastageGrams);
+    return {
+      ...lot,
+      wastageGrams,
+      wastageKg: gramsToKg(wastageGrams),
+      usableGrams,
+      usableKg: gramsToKg(usableGrams),
+      availableKg: gramsToKg(lot.availableGrams),
+      purchasedKg: gramsToKg(lot.purchasedGrams),
+      soldKg: gramsToKg(lot.soldGrams),
+      additionalCostPerKg: roundMoney(lot.landedCostPerKg - lot.purchaseRatePerKg),
+      inventoryValue: roundMoney((lot.availableGrams / 1000) * lot.landedCostPerKg),
+    };
+  }
+
   static async getAvailableLots(productId?: string, search?: string) {
     const where: any = {
       status: 'ACTIVE',
@@ -30,19 +47,16 @@ export class InventoryService {
           select: {
             purchaseNumber: true,
             purchaseDate: true,
+            baseCost: true,
+            totalExpenses: true,
+            totalLandedCost: true,
             supplier: { select: { id: true, name: true } },
           },
         },
       },
     });
 
-    return lots.map((lot) => ({
-      ...lot,
-      availableKg: gramsToKg(lot.availableGrams),
-      purchasedKg: gramsToKg(lot.purchasedGrams),
-      soldKg: gramsToKg(lot.soldGrams),
-      inventoryValue: roundMoney((lot.availableGrams / 1000) * lot.landedCostPerKg),
-    }));
+    return lots.map((lot) => this.enrichLot(lot));
   }
 
   static async getAllLots(page: number = 1, limit: number = 20, status?: string, search?: string) {
@@ -73,6 +87,9 @@ export class InventoryService {
             select: {
               purchaseNumber: true,
               purchaseDate: true,
+              baseCost: true,
+              totalExpenses: true,
+              totalLandedCost: true,
               supplier: { select: { id: true, name: true } },
             },
           },
@@ -80,13 +97,7 @@ export class InventoryService {
       }),
     ]);
 
-    const formattedLots = lots.map((lot) => ({
-      ...lot,
-      availableKg: gramsToKg(lot.availableGrams),
-      purchasedKg: gramsToKg(lot.purchasedGrams),
-      soldKg: gramsToKg(lot.soldGrams),
-      inventoryValue: roundMoney((lot.availableGrams / 1000) * lot.landedCostPerKg),
-    }));
+    const formattedLots = lots.map((lot) => this.enrichLot(lot));
 
     return {
       lots: formattedLots,
@@ -100,6 +111,10 @@ export class InventoryService {
   }
 
   static async getLotById(id: string) {
+    if (!/^[0-9a-fA-F]{24}$/.test(id)) {
+      throw new AppError('Invalid stock lot ID format', 400);
+    }
+
     const lot = await prisma.purchaseLot.findUnique({
       where: { id },
       include: {
@@ -111,6 +126,7 @@ export class InventoryService {
         },
         expenses: {
           include: { paymentAccount: true },
+          orderBy: { date: 'desc' },
         },
         costAdjustments: {
           orderBy: { createdAt: 'desc' },
@@ -125,6 +141,7 @@ export class InventoryService {
           include: {
             sale: {
               select: {
+                id: true,
                 invoiceNumber: true,
                 invoiceDate: true,
                 customer: { select: { id: true, name: true } },
@@ -139,13 +156,7 @@ export class InventoryService {
       throw new AppError('Purchase lot not found', 404);
     }
 
-    return {
-      ...lot,
-      availableKg: gramsToKg(lot.availableGrams),
-      purchasedKg: gramsToKg(lot.purchasedGrams),
-      soldKg: gramsToKg(lot.soldGrams),
-      inventoryValue: roundMoney((lot.availableGrams / 1000) * lot.landedCostPerKg),
-    };
+    return this.enrichLot(lot);
   }
 
   static async adjustStock(data: {

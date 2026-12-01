@@ -194,6 +194,15 @@ export default function ReportsPage() {
                       <span className="font-semibold">-{formatPKR(plData.costOfGoodsSold.cogsReversed)}</span>
                     </div>
                   )}
+                  {Boolean(plData.costOfGoodsSold.postSaleCostAdjustments) && (
+                    <div className="flex justify-between text-amber-800">
+                      <span>Post-Sale Lot Cost Adjustments:</span>
+                      <span className="font-semibold">
+                        {plData.costOfGoodsSold.postSaleCostAdjustments >= 0 ? '+' : ''}
+                        {formatPKR(plData.costOfGoodsSold.postSaleCostAdjustments)}
+                      </span>
+                    </div>
+                  )}
                   <div className="flex justify-between font-bold text-sm text-brand-charcoal border-t border-brand-muted pt-2">
                     <span>Net Cost of Goods Sold:</span>
                     <span className="text-brand-charcoal">{formatPKR(plData.costOfGoodsSold.netCogs)}</span>

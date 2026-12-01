@@ -314,8 +314,13 @@ export default function PurchasesHistoryPage() {
                           </span>
                         )}
                         {lot?.purchaseRatePerKg && (
+                          <span className="mr-3">
+                            Purchase Rate: <strong className="text-brand-charcoal font-mono">Rs. {lot.purchaseRatePerKg.toLocaleString()}/KG</strong>
+                          </span>
+                        )}
+                        {lot?.landedCostPerKg && (
                           <span>
-                            Rate: <strong className="text-brand-charcoal font-mono">Rs. {lot.purchaseRatePerKg.toLocaleString()}/KG</strong>
+                            Actual Landed: <strong className="text-emerald-700 font-mono">Rs. {lot.landedCostPerKg.toLocaleString()}/KG</strong>
                           </span>
                         )}
                       </p>

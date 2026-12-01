@@ -4,13 +4,14 @@ import React, { useState, useMemo, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { api } from '@/lib/api';
+import { api, formatApiError } from '@/lib/api';
 import {
   kgAndGramsToGrams,
   calculateLandedCost,
   formatPKR,
   formatWeight,
   roundMoney,
+  DEFAULT_LOT_EXPENSE_CATEGORIES,
 } from '@fatani/shared';
 import {
   ShoppingCart,
@@ -46,11 +47,13 @@ export default function NewPurchasePage() {
   const [invoiceRefNumber, setInvoiceRefNumber] = useState('');
   const [weightKg, setWeightKg] = useState<number | ''>(10);
   const [extraGrams, setExtraGrams] = useState<number | ''>(0);
+  const [wastageKg, setWastageKg] = useState<number | ''>(0);
+  const [wastageGrams, setWastageGrams] = useState<number | ''>(0);
   const [purchaseRatePerKg, setPurchaseRatePerKg] = useState<number | ''>(500);
 
-  // Dynamic Additional Expenses: initially starts with 1 optional row (Transport)
+  // Dynamic Additional Expenses: initially starts with 1 optional row
   const [expenses, setExpenses] = useState<ExpenseItem[]>([
-    { id: '1', category: 'Transport', amount: '' },
+    { id: '1', category: DEFAULT_LOT_EXPENSE_CATEGORIES[0], amount: '' },
   ]);
 
   // Immediate Payment
@@ -77,37 +80,34 @@ export default function NewPurchasePage() {
   const suppliers = suppliersData || [];
   const autoInvoiceNumber = nextNumberData?.nextNumber || '';
 
-  // Calculations
+  // Calculations using centralized shared utility
   const numericKg = Number(weightKg) || 0;
   const numericExtraGrams = Number(extraGrams) || 0;
+  const numericWastageKg = Number(wastageKg) || 0;
+  const numericWastageGrams = Number(wastageGrams) || 0;
   const numericRate = Number(purchaseRatePerKg) || 0;
 
-  // Total Grams = (Weight in KG * 1000) + Extra Grams
-  const totalGrams = useMemo(() => {
-    return kgAndGramsToGrams(numericKg, numericExtraGrams);
-  }, [numericKg, numericExtraGrams]);
+  const totalGrams = useMemo(
+    () => kgAndGramsToGrams(numericKg, numericExtraGrams),
+    [numericKg, numericExtraGrams]
+  );
 
-  const totalKg = totalGrams / 1000;
+  const totalWastageGrams = useMemo(
+    () => kgAndGramsToGrams(numericWastageKg, numericWastageGrams),
+    [numericWastageKg, numericWastageGrams]
+  );
 
-  // Purchase Amount = Total KG * Purchase Rate per KG
-  const purchaseAmount = useMemo(() => {
-    return roundMoney(totalKg * numericRate);
-  }, [totalKg, numericRate]);
+  const landedSummary = useMemo(() => {
+    const activeRows = expenses
+      .filter((e) => Number(e.amount) > 0)
+      .map((e) => ({ amount: Number(e.amount), isCapitalized: true }));
+    return calculateLandedCost(totalGrams, numericRate, activeRows, totalWastageGrams);
+  }, [totalGrams, numericRate, expenses, totalWastageGrams]);
 
-  // Sum of all additional expenses
-  const totalAdditionalExpenses = useMemo(() => {
-    return expenses.reduce((sum, exp) => sum + (Number(exp.amount) || 0), 0);
-  }, [expenses]);
-
-  // Total Landed Cost = Purchase Amount + Additional Expenses
-  const totalLandedCost = useMemo(() => {
-    return roundMoney(purchaseAmount + totalAdditionalExpenses);
-  }, [purchaseAmount, totalAdditionalExpenses]);
-
-  // Landed Cost per KG
-  const landedCostPerKg = useMemo(() => {
-    return totalKg > 0 ? roundMoney(totalLandedCost / totalKg) : 0;
-  }, [totalLandedCost, totalKg]);
+  const purchaseAmount = landedSummary.basePurchaseCost;
+  const totalAdditionalExpenses = landedSummary.totalAdditionalExpenses;
+  const totalLandedCost = landedSummary.totalLandedCost;
+  const landedCostPerKg = landedSummary.actualCostPerKg;
 
   // Remaining Payment = Total Landed Cost - Immediate Payment
   const numericImmediatePayment = Number(immediatePayment) || 0;
@@ -118,12 +118,12 @@ export default function NewPurchasePage() {
   // Expense row handlers
   const handleAddExpenseRow = () => {
     const newId = String(Date.now());
-    setExpenses([...expenses, { id: newId, category: 'Labour', amount: '' }]);
+    setExpenses([...expenses, { id: newId, category: DEFAULT_LOT_EXPENSE_CATEGORIES[3], amount: '' }]);
   };
 
   const handleRemoveExpenseRow = (id: string) => {
     if (expenses.length === 1) {
-      setExpenses([{ id: '1', category: 'Transport', amount: '' }]);
+      setExpenses([{ id: '1', category: DEFAULT_LOT_EXPENSE_CATEGORIES[0], amount: '' }]);
     } else {
       setExpenses(expenses.filter((e) => e.id !== id));
     }
@@ -163,8 +163,10 @@ export default function NewPurchasePage() {
       queryClient.invalidateQueries({ queryKey: ['nextPurchaseNumber'] });
       router.push(`/purchases/${res.purchase.id}`);
     },
-    onError: (err: any) => {
-      setFormError(`${err.message || 'Failed to save purchase'}${err.correlationId ? ` (Reference: ${err.correlationId})` : ''}`);
+    onError: (err: unknown) => {
+      const msg = formatApiError(err, 'Failed to save purchase');
+      const corr = (err as any)?.correlationId;
+      setFormError(`${msg}${corr ? ` (Reference: ${corr})` : ''}`);
     },
   });
 
@@ -182,8 +184,13 @@ export default function NewPurchasePage() {
       return;
     }
 
-    if (numericKg <= 0 && numericExtraGrams <= 0) {
+    if (totalGrams <= 0) {
       setFormError('Purchased weight must be greater than zero.');
+      return;
+    }
+
+    if (totalWastageGrams >= totalGrams) {
+      setFormError('Actual usable fabric weight must be greater than zero (wastage cannot equal or exceed gross weight).');
       return;
     }
 
@@ -215,6 +222,8 @@ export default function NewPurchasePage() {
       invoiceRefNumber: invoiceRefNumber || undefined,
       weightKg: numericKg,
       weightGrams: numericExtraGrams,
+      wastageKg: numericWastageKg,
+      wastageGrams: numericWastageGrams,
       purchaseRatePerKg: numericRate,
       expenses: validExpenses,
       supplierPaymentAmount: numericImmediatePayment,
@@ -414,16 +423,60 @@ export default function NewPurchasePage() {
             </div>
           </div>
 
+          {/* Optional Packaging & Wastage Weight */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2 border-t border-gray-100">
+            <div>
+              <label className="block text-xs font-bold uppercase tracking-wider text-brand-charcoal mb-1">
+                Packaging / Wastage Weight (KG) <span className="text-gray-400 font-normal lowercase">(optional)</span>
+              </label>
+              <input
+                type="number"
+                step="any"
+                min="0"
+                value={wastageKg}
+                onChange={(e) => setWastageKg(e.target.value === '' ? '' : Number(e.target.value))}
+                placeholder="e.g. 282"
+                className="w-full px-3.5 py-2.5 bg-white border border-brand-muted rounded-xl text-sm font-medium focus:outline-none focus:ring-2 focus:ring-brand-fabric text-brand-charcoal"
+              />
+              <span className="text-[11px] text-gray-400 mt-1 block">
+                Non-sellable cones, plastic &amp; tare weight (does not reduce purchase payable)
+              </span>
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold uppercase tracking-wider text-brand-charcoal mb-1">
+                Extra Wastage Grams <span className="text-gray-400 font-normal lowercase">(optional)</span>
+              </label>
+              <input
+                type="number"
+                step="1"
+                min="0"
+                max="999"
+                value={wastageGrams}
+                onChange={(e) => setWastageGrams(e.target.value === '' ? '' : Number(e.target.value))}
+                placeholder="0"
+                className="w-full px-3.5 py-2.5 bg-white border border-brand-muted rounded-xl text-sm font-medium focus:outline-none focus:ring-2 focus:ring-brand-fabric text-brand-charcoal"
+              />
+            </div>
+          </div>
+
           {/* Live Weight & Base Cost Summary Bar */}
           <div className="bg-brand-light/60 p-4 rounded-xl border border-brand-muted flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
             <div>
-              <span className="text-gray-500 font-medium">Total Calculated Weight:</span>
+              <span className="text-gray-500 font-medium">Gross Weight → Net Usable Fabric:</span>
               <p className="text-sm font-extrabold text-brand-charcoal">
-                {formatWeight(totalGrams)} ({totalGrams.toLocaleString()} integer grams)
+                {formatWeight(totalGrams)}
+                {totalWastageGrams > 0 && (
+                  <span className="text-amber-700 font-semibold">
+                    {' '}− {formatWeight(totalWastageGrams)} wastage
+                  </span>
+                )}
+                {' '}={' '}
+                <span className="text-brand-fabric">{formatWeight(landedSummary.usableGrams)} usable</span>
               </p>
             </div>
             <div className="sm:text-right">
-              <span className="text-gray-500 font-medium">Base Fabric Amount:</span>
+              <span className="text-gray-500 font-medium">Total Purchase Cost (Gross × Rate):</span>
               <p className="text-base font-extrabold text-brand-fabric">
                 {formatPKR(purchaseAmount)}
               </p>
@@ -466,13 +519,9 @@ export default function NewPurchasePage() {
                     onChange={(e) => handleExpenseChange(exp.id, 'category', e.target.value)}
                     className="w-full px-3 py-2 bg-white border border-gray-200 rounded-lg text-xs font-semibold text-brand-charcoal"
                   >
-                    <option value="Transport">Vehicle / Transport</option>
-                    <option value="Loading">Loading Labor</option>
-                    <option value="Unloading">Unloading Labor</option>
-                    <option value="Labour">Labour / Mazdoori</option>
-                    <option value="Packaging">Packaging & Bales</option>
-                    <option value="Folding">Folding & Rolling</option>
-                    <option value="Other">Other Expense</option>
+                    {DEFAULT_LOT_EXPENSE_CATEGORIES.map((cat) => (
+                      <option key={cat} value={cat}>{cat}</option>
+                    ))}
                   </select>
                 </div>
 

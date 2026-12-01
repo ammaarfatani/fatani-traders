@@ -46,14 +46,14 @@ export enum ExpenseType {
 }
 
 export const DEFAULT_LOT_EXPENSE_CATEGORIES = [
-  'Vehicle / Transport',
-  'Unloading Labor',
-  'Loading Labor',
-  'Folding',
-  'Packaging',
-  'Handling',
-  'Freight Inward',
-  'Other Landed Cost',
+  'Transportation',
+  'Loading charges',
+  'Unloading charges',
+  'Labour charges',
+  'Folding charges',
+  'Packing charges',
+  'Handling charges',
+  'Other stock-related expense',
 ] as const;
 
 export const DEFAULT_OPERATING_EXPENSE_CATEGORIES = [
