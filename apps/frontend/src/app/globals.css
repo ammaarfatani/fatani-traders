@@ -102,6 +102,11 @@
     break-inside: avoid !important;
   }
 
+  /* Isolate centralized Ledger Statement Modal during print */
+  body.printing-ledger-statement > *:not(#ledger-statement-modal-portal) {
+    display: none !important;
+  }
+
   /* Clean A4 Portrait margins */
   @page {
     size: A4 portrait;

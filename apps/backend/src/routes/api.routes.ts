@@ -15,6 +15,7 @@ import { AccountController } from '../controllers/account.controller';
 import { ReportController } from '../controllers/report.controller';
 import { ProductController } from '../controllers/product.controller';
 import { SettingsController } from '../controllers/settings.controller';
+import { KhataController } from '../controllers/khata.controller';
 
 const router = Router();
 
@@ -127,6 +128,19 @@ router.get('/products', ProductController.list);
 router.post('/products', ProductController.create);
 router.put('/products/:id', ProductController.update);
 router.delete('/products/:id', ProductController.delete);
+
+// Independent Historical Khata Register
+router.get('/khatas', KhataController.list);
+router.post('/khatas', KhataController.create);
+router.get('/khatas/:id', KhataController.getById);
+router.put('/khatas/:id', KhataController.update);
+router.patch('/khatas/:id/archive', KhataController.archive);
+router.delete('/khatas/:id', KhataController.delete);
+router.post('/khatas/:id/transactions', KhataController.addTransaction);
+router.post('/khatas/:id/transactions/bulk', KhataController.bulkAddTransactions);
+router.put('/khatas/transactions/:txId', KhataController.updateTransaction);
+router.delete('/khatas/transactions/:txId', KhataController.deleteTransaction);
+router.post('/khatas/:id/transfer-balance', KhataController.transferBalance);
 
 // Business Settings, Templates & Audit Logs
 router.get('/settings', SettingsController.getSettings);

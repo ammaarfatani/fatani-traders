@@ -14,12 +14,15 @@ import {
   CreditCard,
   X,
   ChevronRight,
+  FileText,
 } from 'lucide-react';
+import { LedgerStatementModal } from '@/components/pdf/LedgerStatementModal';
 
 export default function SuppliersListPage() {
   const queryClient = useQueryClient();
   const [search, setSearch] = useState('');
   const [isModalOpen, setIsModalOpen] = useState(false);
+  const [statementSupplier, setStatementSupplier] = useState<any | null>(null);
 
   // Form State
   const [name, setName] = useState('');
@@ -197,12 +200,24 @@ export default function SuppliersListPage() {
                     </span>
                   </div>
                 </div>
-              <Link href={`/suppliers/${supp.id}`} className="inline-block py-3 text-sm underline">View history</Link>
+              <div className="flex items-center justify-between pt-2 border-t border-gray-100 mt-1">
+                <div className="flex items-center gap-3">
+                  <Link href={`/suppliers/${supp.id}`} className="py-1.5 text-xs font-bold text-brand-deep underline">View history</Link>
+                  <button
+                    type="button"
+                    onClick={() => setStatementSupplier(supp)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-brand-light border border-brand-muted text-[11px] font-semibold text-brand-fabric hover:bg-brand-muted"
+                  >
+                    <FileText className="w-3.5 h-3.5" />
+                    <span>Statement PDF</span>
+                  </button>
+                </div>
                 <RecordActions record={supp} endpoint={`/suppliers/${supp.id}`} label={supp.name} fields={[
                   {key:'name',label:'Name',required:true}, {key:'companyName',label:'Business name'},
                   {key:'phone',label:'Phone',required:true}, {key:'alternatePhone',label:'Alternate phone'},
                   {key:'address',label:'Address'}, {key:'notes',label:'Notes'}
                 ]} />
+              </div>
               </div>
             );
           })}
@@ -333,6 +348,16 @@ export default function SuppliersListPage() {
             </form>
           </div>
         </div>
+      )}
+
+      {statementSupplier && (
+        <LedgerStatementModal
+          isOpen={Boolean(statementSupplier)}
+          onClose={() => setStatementSupplier(null)}
+          statementKind="SUPPLIER"
+          entityId={statementSupplier.id}
+          entityName={statementSupplier.name}
+        />
       )}
     </div>
   );

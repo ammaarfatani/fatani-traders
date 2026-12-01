@@ -19,7 +19,9 @@ import {
   CheckCircle,
   AlertCircle,
   FileText,
+  Download,
 } from 'lucide-react';
+import { LedgerStatementModal } from '@/components/pdf/LedgerStatementModal';
 
 export default function CustomerKhataDetailPage() {
   const params = useParams();
@@ -28,6 +30,7 @@ export default function CustomerKhataDetailPage() {
   const id = Array.isArray(params.id) ? params.id[0] : (params.id as string);
 
   const [isPaymentModalOpen, setIsPaymentModalOpen] = useState(false);
+  const [isStatementModalOpen, setIsStatementModalOpen] = useState(false);
   const [paymentAmount, setPaymentAmount] = useState<number | ''>('');
   const [paymentDate, setPaymentDate] = useState(new Date().toISOString().split('T')[0]);
   const [paymentRef, setPaymentRef] = useState('');
@@ -159,17 +162,28 @@ export default function CustomerKhataDetailPage() {
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <button
+            type="button"
+            onClick={() => setIsStatementModalOpen(true)}
+            className="flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-brand-fabric hover:bg-brand-deep text-white text-xs font-semibold transition active:scale-95 shadow-sm"
+          >
+            <Download className="w-4 h-4" />
+            <span>Statement PDF / Share</span>
+          </button>
+
+          <button
+            type="button"
             onClick={handleShareWhatsApp}
             className="flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold transition active:scale-95 shadow-sm"
           >
             <Share2 className="w-4 h-4" />
-            <span>WhatsApp</span>
+            <span>WhatsApp Text</span>
           </button>
 
           <button
-            onClick={() => window.print()}
+            type="button"
+            onClick={() => setIsStatementModalOpen(true)}
             className="flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-brand-light hover:bg-brand-muted text-brand-charcoal border border-brand-muted text-xs font-semibold transition"
           >
             <Printer className="w-4 h-4" />
@@ -177,6 +191,7 @@ export default function CustomerKhataDetailPage() {
           </button>
 
           <button
+            type="button"
             onClick={() => setIsPaymentModalOpen(true)}
             className="flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-brand-deep hover:bg-brand-fabric text-white text-xs font-bold shadow-sm active:scale-95 transition"
           >
@@ -430,6 +445,15 @@ export default function CustomerKhataDetailPage() {
           </div>
         </div>
       )}
+
+      {/* Customer Statement PDF / Print / Share Modal */}
+      <LedgerStatementModal
+        isOpen={isStatementModalOpen}
+        onClose={() => setIsStatementModalOpen(false)}
+        statementKind="CUSTOMER"
+        entityId={id}
+        entityName={customer.name}
+      />
     </div>
   );
 }

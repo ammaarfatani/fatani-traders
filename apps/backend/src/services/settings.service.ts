@@ -11,6 +11,9 @@ export class SettingsService {
           tagline: 'Wholesale Fabric & Textile Trading ERP',
           phone: '+92 300 1234567',
           address: 'Karachi, Pakistan',
+          documentFooterText: 'This is a system-generated ledger statement by Fatani Traders.',
+          showSignature: true,
+          showStamp: true,
           currencySymbol: 'PKR',
           weightUnit: 'KG',
         },
@@ -21,11 +24,19 @@ export class SettingsService {
 
   static async updateSettings(data: any, userId?: string) {
     const existing = await this.getSettings();
+    const cleanedData: Record<string, any> = { ...data };
+    if (cleanedData.email === '') cleanedData.email = null;
+
     const updated = await prisma.businessSettings.update({
       where: { id: existing.id },
-      data,
+      data: cleanedData,
     });
-    await logAudit(userId, 'UPDATE_SETTINGS', 'BusinessSettings', updated.id, data);
+    await logAudit(userId, 'UPDATE_SETTINGS', 'BusinessSettings', updated.id, {
+      ...cleanedData,
+      logoDataUrl: cleanedData.logoDataUrl ? '[UPDATED_IMAGE]' : undefined,
+      authorizedSignatureDataUrl: cleanedData.authorizedSignatureDataUrl ? '[UPDATED_IMAGE]' : undefined,
+      companyStampDataUrl: cleanedData.companyStampDataUrl ? '[UPDATED_IMAGE]' : undefined,
+    });
     return updated;
   }
 

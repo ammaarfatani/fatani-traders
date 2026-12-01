@@ -74,6 +74,67 @@ export const DEFAULT_OPERATING_EXPENSE_CATEGORIES = [
   'General Miscellaneous',
 ] as const;
 
+export const KHATA_ACCOUNT_TYPES = [
+  'SUPPLIER',
+  'CUSTOMER',
+  'PERSONAL',
+  'OTHER',
+] as const;
+
+export type KhataAccountType = (typeof KHATA_ACCOUNT_TYPES)[number];
+
+export const KHATA_BALANCE_SIDES = ['PAYABLE', 'RECEIVABLE'] as const;
+export type KhataBalanceSide = (typeof KHATA_BALANCE_SIDES)[number];
+export type KhataRunningStatus = 'PAYABLE' | 'RECEIVABLE' | 'SETTLED';
+
+export const KHATA_PAYMENT_METHODS = [
+  'CASH',
+  'ONLINE_TRANSFER',
+  'CHEQUE',
+  'OTHER',
+] as const;
+export type KhataPaymentMethod = (typeof KHATA_PAYMENT_METHODS)[number];
+
+export const KHATA_TRANSACTION_TYPES = [
+  'HISTORICAL_PURCHASE',
+  'HISTORICAL_SALE',
+  'CASH_PAYMENT',
+  'CASH_RECEIVED',
+  'ONLINE_PAYMENT',
+  'ONLINE_RECEIPT',
+  'CHEQUE_PAYMENT',
+  'CHEQUE_RECEIVED',
+  'PURCHASE_RETURN',
+  'SALES_RETURN',
+  'DISCOUNT',
+  'BALANCE_ADJUSTMENT',
+  'OTHER',
+] as const;
+export type KhataTransactionType = (typeof KHATA_TRANSACTION_TYPES)[number];
+
+export const KHATA_TRANSACTION_TYPE_LABELS: Record<KhataTransactionType, string> = {
+  HISTORICAL_PURCHASE: 'Historical Purchase',
+  HISTORICAL_SALE: 'Historical Sale',
+  CASH_PAYMENT: 'Cash Payment',
+  CASH_RECEIVED: 'Cash Received',
+  ONLINE_PAYMENT: 'Online Payment',
+  ONLINE_RECEIPT: 'Online Receipt',
+  CHEQUE_PAYMENT: 'Cheque Payment',
+  CHEQUE_RECEIVED: 'Cheque Received',
+  PURCHASE_RETURN: 'Purchase Return',
+  SALES_RETURN: 'Sales Return',
+  DISCOUNT: 'Discount',
+  BALANCE_ADJUSTMENT: 'Balance Adjustment',
+  OTHER: 'Other',
+};
+
+export const KHATA_PAYMENT_METHOD_LABELS: Record<KhataPaymentMethod, string> = {
+  CASH: 'Cash',
+  ONLINE_TRANSFER: 'Online Transfer',
+  CHEQUE: 'Cheque',
+  OTHER: 'Other',
+};
+
 export interface DashboardSummary {
   todaySales: number;
   todaySalesKg: number;

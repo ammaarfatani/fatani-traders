@@ -75,6 +75,8 @@ model Supplier {
   purchaseReturns PurchaseReturn[]
   payments        Payment[]
   ledgerEntries   SupplierLedgerEntry[]
+  khataAccounts   KhataAccount[]
+  khataTransfers  KhataBalanceTransfer[]
 
   @@index([name])
 }
@@ -97,6 +99,8 @@ model Customer {
   salesReturns   SalesReturn[]
   payments       Payment[]
   ledgerEntries  CustomerLedgerEntry[]
+  khataAccounts  KhataAccount[]
+  khataTransfers KhataBalanceTransfer[]
 
   @@index([name])
 }
@@ -495,16 +499,110 @@ model InvoiceTemplate {
 }
 
 model BusinessSettings {
-  id             String   @id @default(auto()) @map("_id") @db.ObjectId
-  businessName   String   @default("Fatani Traders")
-  tagline        String?  @default("Wholesale Fabric & Textile Trading")
-  phone          String?  @default("+92 300 1234567")
-  address        String?  @default("Karachi, Pakistan")
-  ntnOrTaxNumber String?
-  currencySymbol String   @default("PKR")
-  weightUnit     String   @default("KG")
-  createdAt      DateTime @default(now())
-  updatedAt      DateTime @updatedAt
+  id                         String   @id @default(auto()) @map("_id") @db.ObjectId
+  businessName               String   @default("Fatani Traders")
+  tagline                    String?  @default("Wholesale Fabric & Textile Trading")
+  phone                      String?  @default("+92 300 1234567")
+  whatsappNumber             String?
+  email                      String?
+  address                    String?  @default("Karachi, Pakistan")
+  ntnOrTaxNumber             String?
+  logoDataUrl                String?
+  authorizedPersonName       String?
+  authorizedSignatureDataUrl String?
+  companyStampDataUrl        String?
+  documentFooterText         String?  @default("This is a system-generated ledger statement by Fatani Traders.")
+  showSignature              Boolean  @default(true)
+  showStamp                  Boolean  @default(true)
+  currencySymbol             String   @default("PKR")
+  weightUnit                 String   @default("KG")
+  createdAt                  DateTime @default(now())
+  updatedAt                  DateTime @updatedAt
+}
+
+model KhataAccount {
+  id                  String                 @id @default(auto()) @map("_id") @db.ObjectId
+  name                String
+  accountType         String                 @default("SUPPLIER") // SUPPLIER | CUSTOMER | PERSONAL | OTHER
+  partyName           String
+  phone               String?
+  address             String?
+  registerRef         String?
+  openingBalance      Float                  @default(0)
+  openingBalanceType  String                 @default("PAYABLE") // PAYABLE | RECEIVABLE
+  openingDate         DateTime               @default(now())
+  currentBalance      Float                  @default(0)
+  currentBalanceSide  String                 @default("SETTLED") // PAYABLE | RECEIVABLE | SETTLED
+  totalDebit          Float                  @default(0)
+  totalCredit         Float                  @default(0)
+  transferredAmount   Float                  @default(0)
+  transactionCount    Int                    @default(0)
+  linkedSupplierId    String?                @db.ObjectId
+  linkedCustomerId    String?                @db.ObjectId
+  notes               String?
+  isArchived          Boolean                @default(false)
+  createdByUserId     String?                @db.ObjectId
+  createdAt           DateTime               @default(now())
+  updatedAt           DateTime               @updatedAt
+  linkedSupplier      Supplier?              @relation(fields: [linkedSupplierId], references: [id])
+  linkedCustomer      Customer?              @relation(fields: [linkedCustomerId], references: [id])
+  transactions        KhataTransaction[]
+  transfers           KhataBalanceTransfer[]
+
+  @@index([name])
+  @@index([accountType, isArchived])
+}
+
+model KhataTransaction {
+  id              String       @id @default(auto()) @map("_id") @db.ObjectId
+  khataId         String       @db.ObjectId
+  date            DateTime
+  sequenceOrder   Int          @default(0)
+  type            String
+  particulars     String
+  folioNumber     String?
+  debit           Float        @default(0)
+  credit          Float        @default(0)
+  runningBalance  Float        @default(0)
+  balanceSide     String       @default("SETTLED") // PAYABLE | RECEIVABLE | SETTLED
+  paymentMethod   String?
+  fabricName      String?
+  weightGrams     Int?
+  ratePerKg       Float?
+  notes           String?
+  attachmentData  String?
+  attachmentName  String?
+  clientRequestId String?
+  createdByUserId String?      @db.ObjectId
+  createdAt       DateTime     @default(now())
+  updatedAt       DateTime     @updatedAt
+  khata           KhataAccount @relation(fields: [khataId], references: [id], onDelete: Cascade)
+
+  @@index([khataId, date, sequenceOrder])
+  @@index([khataId, clientRequestId])
+}
+
+model KhataBalanceTransfer {
+  id                  String       @id @default(auto()) @map("_id") @db.ObjectId
+  khataId             String       @db.ObjectId
+  targetType          String // SUPPLIER | CUSTOMER
+  supplierId          String?      @db.ObjectId
+  customerId          String?      @db.ObjectId
+  transferNumber      String       @unique
+  amount              Float
+  directionSide       String // PAYABLE | RECEIVABLE
+  date                DateTime     @default(now())
+  referenceNumber     String?
+  notes               String?
+  clientRequestId     String?
+  transferredByUserId String?      @db.ObjectId
+  createdAt           DateTime     @default(now())
+  khata               KhataAccount @relation(fields: [khataId], references: [id])
+  supplier            Supplier?    @relation(fields: [supplierId], references: [id])
+  customer            Customer?    @relation(fields: [customerId], references: [id])
+
+  @@index([khataId, createdAt])
+  @@index([khataId, clientRequestId])
 }
 
 model AuditLog {

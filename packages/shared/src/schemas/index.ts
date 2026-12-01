@@ -316,10 +316,146 @@ export const InvoiceTemplateSchema = z.object({
 
 export const BusinessSettingsSchema = z.object({
   businessName: z.string().trim().min(1, 'Business name is required'),
-  tagline: z.string().optional(),
-  phone: z.string().optional(),
-  address: z.string().optional(),
-  ntnOrTaxNumber: z.string().optional(),
+  tagline: z.string().optional().nullable(),
+  phone: z.string().optional().nullable(),
+  whatsappNumber: z.string().optional().nullable(),
+  email: z.string().trim().email('Invalid email address').optional().nullable().or(z.literal('')),
+  address: z.string().optional().nullable(),
+  ntnOrTaxNumber: z.string().optional().nullable(),
+  logoDataUrl: z.string().max(4_500_000, 'Logo image is too large (max ~3MB)').optional().nullable(),
+  authorizedPersonName: z.string().optional().nullable(),
+  authorizedSignatureDataUrl: z.string().max(4_500_000, 'Signature image is too large (max ~3MB)').optional().nullable(),
+  companyStampDataUrl: z.string().max(4_500_000, 'Stamp image is too large (max ~3MB)').optional().nullable(),
+  documentFooterText: z.string().optional().nullable(),
+  showSignature: z.boolean().optional(),
+  showStamp: z.boolean().optional(),
   currencySymbol: z.string().default('PKR'),
   weightUnit: z.string().default('KG'),
+});
+
+// ================= INDEPENDENT KHATA REGISTER SCHEMAS =================
+
+const KHATA_ACCOUNT_TYPE_ENUM = z.enum(['SUPPLIER', 'CUSTOMER', 'PERSONAL', 'OTHER']);
+const KHATA_BALANCE_SIDE_ENUM = z.enum(['PAYABLE', 'RECEIVABLE']);
+const KHATA_PAYMENT_METHOD_ENUM = z.enum(['CASH', 'ONLINE_TRANSFER', 'CHEQUE', 'OTHER']);
+const KHATA_TX_TYPE_ENUM = z.enum([
+  'HISTORICAL_PURCHASE',
+  'HISTORICAL_SALE',
+  'CASH_PAYMENT',
+  'CASH_RECEIVED',
+  'ONLINE_PAYMENT',
+  'ONLINE_RECEIPT',
+  'CHEQUE_PAYMENT',
+  'CHEQUE_RECEIVED',
+  'PURCHASE_RETURN',
+  'SALES_RETURN',
+  'DISCOUNT',
+  'BALANCE_ADJUSTMENT',
+  'OTHER',
+]);
+
+export const KhataAccountCreateSchema = z.object({
+  name: z.string().trim().min(2, 'Account / Khata name is required'),
+  accountType: KHATA_ACCOUNT_TYPE_ENUM.default('SUPPLIER'),
+  partyName: z.string().trim().min(2, 'Party name is required'),
+  phone: z.string().trim().optional().nullable(),
+  address: z.string().trim().optional().nullable(),
+  registerRef: z.string().trim().optional().nullable(),
+  openingBalance: z.number().finite().min(0, 'Opening balance cannot be negative').default(0),
+  openingBalanceType: KHATA_BALANCE_SIDE_ENUM.default('PAYABLE'),
+  openingDate: z.union([z.string().trim().min(1, 'Opening balance date is required'), z.date()]).refine(
+    (val) => !Number.isNaN(new Date(val).getTime()),
+    'Please provide a valid opening date'
+  ).optional(),
+  linkedSupplierId: z.string().trim().optional().nullable(),
+  linkedCustomerId: z.string().trim().optional().nullable(),
+  notes: z.string().trim().optional().nullable(),
+});
+
+export const KhataAccountUpdateSchema = z.object({
+  name: z.string().trim().min(2, 'Account / Khata name is required').optional(),
+  accountType: KHATA_ACCOUNT_TYPE_ENUM.optional(),
+  partyName: z.string().trim().min(2, 'Party name is required').optional(),
+  phone: z.string().trim().optional().nullable(),
+  address: z.string().trim().optional().nullable(),
+  registerRef: z.string().trim().optional().nullable(),
+  openingBalance: z.number().finite().min(0, 'Opening balance cannot be negative').optional(),
+  openingBalanceType: KHATA_BALANCE_SIDE_ENUM.optional(),
+  openingDate: z.union([z.string().trim().min(1), z.date()]).refine(
+    (val) => !Number.isNaN(new Date(val).getTime()),
+    'Please provide a valid opening date'
+  ).optional(),
+  linkedSupplierId: z.string().trim().optional().nullable(),
+  linkedCustomerId: z.string().trim().optional().nullable(),
+  notes: z.string().trim().optional().nullable(),
+  isArchived: z.boolean().optional(),
+});
+
+const baseKhataTransactionSchema = z.object({
+  date: z.union([z.string().trim().min(1, 'Transaction date is required'), z.date()]).refine(
+    (val) => !Number.isNaN(new Date(val).getTime()),
+    'Please provide a valid transaction date'
+  ),
+  type: KHATA_TX_TYPE_ENUM,
+  particulars: z.string().trim().min(1, 'Particulars / description is required'),
+  folioNumber: z.string().trim().max(80).optional().nullable(),
+  debit: z.number().finite('Debit amount must be valid').min(0, 'Debit cannot be negative').default(0),
+  credit: z.number().finite('Credit amount must be valid').min(0, 'Credit cannot be negative').default(0),
+  paymentMethod: KHATA_PAYMENT_METHOD_ENUM.optional().nullable(),
+  fabricName: z.string().trim().max(120).optional().nullable(),
+  weightKg: z.number().finite().min(0, 'Weight in KG cannot be negative').optional().nullable(),
+  weightGrams: z.number().int().min(0).max(999).optional().nullable(),
+  ratePerKg: z.number().finite().min(0).optional().nullable(),
+  notes: z.string().trim().optional().nullable(),
+  attachmentData: z.string().max(4_500_000, 'Attachment image too large (max ~3MB)').optional().nullable(),
+  attachmentName: z.string().trim().max(180).optional().nullable(),
+  clientRequestId: z.string().trim().max(120).optional().nullable(),
+});
+
+export const KhataTransactionCreateSchema = baseKhataTransactionSchema
+  .refine((data) => (data.debit || 0) > 0 || (data.credit || 0) > 0, {
+    message: 'Either Debit or Credit amount must be greater than zero',
+    path: ['debit'],
+  })
+  .refine((data) => !((data.debit || 0) > 0 && (data.credit || 0) > 0), {
+    message: 'Enter either a Debit amount OR a Credit amount per transaction line',
+    path: ['credit'],
+  });
+
+export const KhataTransactionUpdateSchema = baseKhataTransactionSchema.partial().refine(
+  (data) => {
+    if (data.debit !== undefined && data.credit !== undefined) {
+      if ((data.debit || 0) === 0 && (data.credit || 0) === 0) return false;
+      if ((data.debit || 0) > 0 && (data.credit || 0) > 0) return false;
+    }
+    return true;
+  },
+  {
+    message: 'Transaction must have either a positive Debit or a positive Credit amount (not both)',
+    path: ['debit'],
+  }
+);
+
+export const KhataBulkTransactionsSchema = z.object({
+  transactions: z
+    .array(KhataTransactionCreateSchema)
+    .min(1, 'At least one transaction row is required')
+    .max(200, 'Maximum 200 rows per bulk batch'),
+  batchRequestId: z.string().trim().max(120).optional(),
+});
+
+export const KhataTransferBalanceSchema = z.object({
+  targetType: z.enum(['SUPPLIER', 'CUSTOMER']),
+  targetId: z.string().trim().min(1, 'Target supplier or customer is required'),
+  amount: z.number().finite().positive('Transfer amount must be greater than zero'),
+  date: z.union([z.string().trim().min(1, 'Transfer date is required'), z.date()]).refine(
+    (val) => !Number.isNaN(new Date(val).getTime()),
+    'Please provide a valid transfer date'
+  ).optional(),
+  referenceNumber: z.string().trim().max(80).optional().nullable(),
+  notes: z.string().trim().optional().nullable(),
+  confirmTransfer: z.literal(true, {
+    errorMap: () => ({ message: 'Explicit confirmation is required before transferring historical balance' }),
+  }),
+  clientRequestId: z.string().trim().max(120).optional(),
 });

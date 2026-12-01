@@ -16,7 +16,11 @@ import {
   CreditCard,
   MapPin,
   CheckCircle,
+  FileText,
+  Download,
+  Share2,
 } from 'lucide-react';
+import { LedgerStatementModal } from '@/components/pdf/LedgerStatementModal';
 
 export default function SupplierKhataDetailPage() {
   const params = useParams();
@@ -25,6 +29,7 @@ export default function SupplierKhataDetailPage() {
   const id = Array.isArray(params.id) ? params.id[0] : (params.id as string);
 
   const [isPaymentModalOpen, setIsPaymentModalOpen] = useState(false);
+  const [isStatementModalOpen, setIsStatementModalOpen] = useState(false);
   const [paymentAmount, setPaymentAmount] = useState<number | ''>('');
   const [paymentDate, setPaymentDate] = useState(new Date().toISOString().split('T')[0]);
   const [paymentRef, setPaymentRef] = useState('');
@@ -121,9 +126,19 @@ export default function SupplierKhataDetailPage() {
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <button
-            onClick={() => window.print()}
+            type="button"
+            onClick={() => setIsStatementModalOpen(true)}
+            className="flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold transition shadow-sm"
+          >
+            <Download className="w-4 h-4" />
+            <span>Statement PDF / Share</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setIsStatementModalOpen(true)}
             className="flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-brand-light hover:bg-brand-muted text-brand-charcoal border border-brand-muted text-xs font-semibold transition"
           >
             <Printer className="w-4 h-4" />
@@ -131,6 +146,7 @@ export default function SupplierKhataDetailPage() {
           </button>
 
           <button
+            type="button"
             onClick={() => setIsPaymentModalOpen(true)}
             className="flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-brand-deep hover:bg-brand-fabric text-white text-xs font-bold shadow-sm active:scale-95 transition"
           >
@@ -339,6 +355,15 @@ export default function SupplierKhataDetailPage() {
           </div>
         </div>
       )}
+
+      {/* Supplier Statement PDF / Print / Share Modal */}
+      <LedgerStatementModal
+        isOpen={isStatementModalOpen}
+        onClose={() => setIsStatementModalOpen(false)}
+        statementKind="SUPPLIER"
+        entityId={id}
+        entityName={supplier.name}
+      />
     </div>
   );
 }

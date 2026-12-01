@@ -16,12 +16,15 @@ import {
   X,
   CreditCard,
   UserCheck,
+  FileText,
 } from 'lucide-react';
+import { LedgerStatementModal } from '@/components/pdf/LedgerStatementModal';
 
 export default function CustomersListPage() {
   const queryClient = useQueryClient();
   const [search, setSearch] = useState('');
   const [isModalOpen, setIsModalOpen] = useState(false);
+  const [statementCustomer, setStatementCustomer] = useState<any | null>(null);
 
   // New Customer Form State
   const [name, setName] = useState('');
@@ -202,12 +205,24 @@ export default function CustomersListPage() {
                     </span>
                   </div>
                 </div>
-              <Link href={`/customers/${cust.id}`} className="inline-block py-3 text-sm underline">View history</Link>
+              <div className="flex items-center justify-between pt-2 border-t border-gray-100 mt-1">
+                <div className="flex items-center gap-3">
+                  <Link href={`/customers/${cust.id}`} className="py-1.5 text-xs font-bold text-brand-deep underline">View history</Link>
+                  <button
+                    type="button"
+                    onClick={() => setStatementCustomer(cust)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-brand-light border border-brand-muted text-[11px] font-semibold text-brand-fabric hover:bg-brand-muted"
+                  >
+                    <FileText className="w-3.5 h-3.5" />
+                    <span>Statement PDF</span>
+                  </button>
+                </div>
                 <RecordActions record={cust} endpoint={`/customers/${cust.id}`} label={cust.name} fields={[
                   {key:'name',label:'Name',required:true}, {key:'shopName',label:'Business name'},
                   {key:'phone',label:'Phone',required:true}, {key:'alternatePhone',label:'Alternate phone'},
                   {key:'address',label:'Address'}, {key:'notes',label:'Notes'}
                 ]} />
+              </div>
               </div>
             );
           })}
@@ -352,6 +367,16 @@ export default function CustomersListPage() {
             </form>
           </div>
         </div>
+      )}
+
+      {statementCustomer && (
+        <LedgerStatementModal
+          isOpen={Boolean(statementCustomer)}
+          onClose={() => setStatementCustomer(null)}
+          statementKind="CUSTOMER"
+          entityId={statementCustomer.id}
+          entityName={statementCustomer.name}
+        />
       )}
     </div>
   );

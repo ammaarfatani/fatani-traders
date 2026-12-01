@@ -225,20 +225,63 @@ export class CustomerService {
       throw new AppError('Customer not found', 404);
     }
 
-    const where: any = { customerId: id };
-    if (startDate || endDate) {
-      where.date = {};
-      if (startDate) where.date.gte = new Date(startDate);
-      if (endDate) where.date.lte = new Date(endDate);
+    const startBound = startDate ? new Date(startDate) : null;
+    if (startBound && typeof startDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(startDate.trim())) {
+      startBound.setHours(0, 0, 0, 0);
+    }
+    const endBound = endDate ? new Date(endDate) : null;
+    if (endBound && typeof endDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(endDate.trim())) {
+      endBound.setHours(23, 59, 59, 999);
     }
 
-    const entries = await prisma.customerLedgerEntry.findMany({
-      where,
-      orderBy: { date: 'asc' },
+    const allEntries = await prisma.customerLedgerEntry.findMany({
+      where: { customerId: id },
+      orderBy: [{ date: 'asc' }, { createdAt: 'asc' }],
     });
+
+    const beforeEntries = startBound
+      ? allEntries.filter((e) => new Date(e.date).getTime() < startBound.getTime())
+      : [];
+
+    const entries = allEntries.filter((e) => {
+      const t = new Date(e.date).getTime();
+      if (startBound && t < startBound.getTime()) return false;
+      if (endBound && t > endBound.getTime()) return false;
+      return true;
+    });
+
+    // Customer debit increases receivable, credit decreases receivable
+    let openingBalance = 0;
+    if (beforeEntries.length > 0) {
+      openingBalance = roundMoney(beforeEntries[beforeEntries.length - 1].runningBalance);
+    } else if (entries.length > 0) {
+      const first = entries[0];
+      openingBalance = roundMoney(first.runningBalance - (first.debit - first.credit));
+    } else if (allEntries.length === 0) {
+      openingBalance = roundMoney(customer.currentBalance);
+    }
 
     const totalDebit = roundMoney(entries.reduce((acc, e) => acc + e.debit, 0));
     const totalCredit = roundMoney(entries.reduce((acc, e) => acc + e.credit, 0));
+    const closingBalance =
+      entries.length > 0
+        ? roundMoney(entries[entries.length - 1].runningBalance)
+        : openingBalance;
+
+    const totalSales = roundMoney(
+      entries.filter((e) => e.type === 'SALE' || e.type === 'INVOICE').reduce((sum, e) => sum + e.debit, 0)
+    );
+    const totalPayments = roundMoney(
+      entries.filter((e) => e.type === 'PAYMENT').reduce((sum, e) => sum + e.credit, 0)
+    );
+    const totalReturns = roundMoney(
+      entries.filter((e) => e.type === 'RETURN').reduce((sum, e) => sum + e.credit, 0)
+    );
+    const totalAdjustments = roundMoney(
+      entries
+        .filter((e) => !['SALE', 'INVOICE', 'PAYMENT', 'RETURN'].includes(e.type))
+        .reduce((sum, e) => sum + (e.debit - e.credit), 0)
+    );
 
     return {
       customer: {
@@ -247,16 +290,23 @@ export class CustomerService {
         shopName: customer.shopName,
         phone: customer.phone,
         address: customer.address,
+        openingBalance: customer.openingBalance,
         currentBalance: customer.currentBalance,
       },
       dateRange: {
-        startDate: startDate ? new Date(startDate).toISOString() : null,
-        endDate: endDate ? new Date(endDate).toISOString() : null,
+        startDate: startBound ? startBound.toISOString() : null,
+        endDate: endBound ? endBound.toISOString() : null,
       },
       totals: {
+        openingBalance,
+        totalSales,
+        totalPayments,
+        totalReturns,
+        totalAdjustments,
         totalDebit,
         totalCredit,
-        closingBalance: customer.currentBalance,
+        closingBalance,
+        currentBalance: customer.currentBalance,
       },
       entries,
     };

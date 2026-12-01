@@ -18,6 +18,7 @@ import {
   Settings,
   LogOut,
   ShieldCheck,
+  BookOpen,
 } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
 import { BrandLogo } from '@/components/brand/BrandLogo';
@@ -41,6 +42,7 @@ export default function MobileDrawer({
     { name: 'Sales', href: '/sales', icon: Receipt },
     { name: 'Customers', href: '/customers', icon: Users },
     { name: 'Suppliers', href: '/suppliers', icon: Building2 },
+    { name: 'Khata Register', href: '/khatas', icon: BookOpen },
     { name: 'Payments', href: '/payments', icon: Banknote },
     { name: 'Expenses', href: '/expenses', icon: Wallet },
     { name: 'Returns', href: '/returns', icon: RotateCcw },

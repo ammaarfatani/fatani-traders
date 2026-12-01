@@ -217,20 +217,63 @@ export class SupplierService {
       throw new AppError('Supplier not found', 404);
     }
 
-    const where: any = { supplierId: id };
-    if (startDate || endDate) {
-      where.date = {};
-      if (startDate) where.date.gte = new Date(startDate);
-      if (endDate) where.date.lte = new Date(endDate);
+    const startBound = startDate ? new Date(startDate) : null;
+    if (startBound && typeof startDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(startDate.trim())) {
+      startBound.setHours(0, 0, 0, 0);
+    }
+    const endBound = endDate ? new Date(endDate) : null;
+    if (endBound && typeof endDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(endDate.trim())) {
+      endBound.setHours(23, 59, 59, 999);
     }
 
-    const entries = await prisma.supplierLedgerEntry.findMany({
-      where,
-      orderBy: { date: 'asc' },
+    const allEntries = await prisma.supplierLedgerEntry.findMany({
+      where: { supplierId: id },
+      orderBy: [{ date: 'asc' }, { createdAt: 'asc' }],
     });
+
+    const beforeEntries = startBound
+      ? allEntries.filter((e) => new Date(e.date).getTime() < startBound.getTime())
+      : [];
+
+    const entries = allEntries.filter((e) => {
+      const t = new Date(e.date).getTime();
+      if (startBound && t < startBound.getTime()) return false;
+      if (endBound && t > endBound.getTime()) return false;
+      return true;
+    });
+
+    // Supplier credit increases payable, debit decreases payable
+    let openingBalance = 0;
+    if (beforeEntries.length > 0) {
+      openingBalance = roundMoney(beforeEntries[beforeEntries.length - 1].runningBalance);
+    } else if (entries.length > 0) {
+      const first = entries[0];
+      openingBalance = roundMoney(first.runningBalance - (first.credit - first.debit));
+    } else if (allEntries.length === 0) {
+      openingBalance = roundMoney(supplier.currentBalance);
+    }
 
     const totalDebit = roundMoney(entries.reduce((acc, e) => acc + e.debit, 0));
     const totalCredit = roundMoney(entries.reduce((acc, e) => acc + e.credit, 0));
+    const closingBalance =
+      entries.length > 0
+        ? roundMoney(entries[entries.length - 1].runningBalance)
+        : openingBalance;
+
+    const totalPurchases = roundMoney(
+      entries.filter((e) => e.type === 'PURCHASE').reduce((sum, e) => sum + e.credit, 0)
+    );
+    const totalPayments = roundMoney(
+      entries.filter((e) => e.type === 'PAYMENT').reduce((sum, e) => sum + e.debit, 0)
+    );
+    const totalReturns = roundMoney(
+      entries.filter((e) => e.type === 'RETURN').reduce((sum, e) => sum + e.debit, 0)
+    );
+    const totalAdjustments = roundMoney(
+      entries
+        .filter((e) => !['PURCHASE', 'PAYMENT', 'RETURN'].includes(e.type))
+        .reduce((sum, e) => sum + (e.credit - e.debit), 0)
+    );
 
     return {
       supplier: {
@@ -239,16 +282,23 @@ export class SupplierService {
         companyName: supplier.companyName,
         phone: supplier.phone,
         address: supplier.address,
+        openingBalance: supplier.openingBalance,
         currentBalance: supplier.currentBalance,
       },
       dateRange: {
-        startDate: startDate ? new Date(startDate).toISOString() : null,
-        endDate: endDate ? new Date(endDate).toISOString() : null,
+        startDate: startBound ? startBound.toISOString() : null,
+        endDate: endBound ? endBound.toISOString() : null,
       },
       totals: {
+        openingBalance,
+        totalPurchases,
+        totalPayments,
+        totalReturns,
+        totalAdjustments,
         totalDebit,
         totalCredit,
-        closingBalance: supplier.currentBalance,
+        closingBalance,
+        currentBalance: supplier.currentBalance,
       },
       entries,
     };
