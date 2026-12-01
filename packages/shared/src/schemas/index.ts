@@ -136,6 +136,46 @@ export const LotExpenseUpdateSchema = z.object({
   notes: z.string().trim().optional().nullable(),
 });
 
+export const WeightDeductionCreateSchema = z.object({
+  type: z.string().trim().min(1, 'Deduction type is required'),
+  weightKg: z.number().finite('Weight in KG must be a valid number').min(0, 'Weight in KG cannot be negative'),
+  weightGrams: z.number().int('Extra grams must be a whole number').min(0, 'Extra grams cannot be negative').max(999, 'Extra grams must be 0-999').default(0),
+  date: z.union([z.string().trim().min(1, 'Deduction date is required'), z.date()]).refine(
+    (val) => !Number.isNaN(new Date(val).getTime()),
+    'Please provide a valid deduction date'
+  ),
+  description: z.string().trim().optional(),
+  clientRequestId: z.string().trim().max(120).optional(),
+}).refine((data) => Math.round(data.weightKg * 1000) + data.weightGrams > 0, {
+  message: 'Deducted weight must be greater than zero',
+  path: ['weightKg'],
+});
+
+export const WeightDeductionUpdateSchema = z.object({
+  type: z.string().trim().min(1, 'Deduction type is required').optional(),
+  weightKg: z.number().finite('Weight in KG must be a valid number').min(0, 'Weight in KG cannot be negative').optional(),
+  weightGrams: z.number().int('Extra grams must be a whole number').min(0, 'Extra grams cannot be negative').max(999, 'Extra grams must be 0-999').optional(),
+  date: z.union([z.string().trim().min(1, 'Deduction date is required'), z.date()]).refine(
+    (val) => !Number.isNaN(new Date(val).getTime()),
+    'Please provide a valid deduction date'
+  ).optional(),
+  description: z.string().trim().optional().nullable(),
+});
+
+export const ConvertExpenseToDeductionSchema = z.object({
+  type: z.string().trim().min(1, 'Deduction type is required'),
+  weightKg: z.number().finite('Weight in KG must be a valid number').min(0, 'Weight in KG cannot be negative'),
+  weightGrams: z.number().int('Extra grams must be a whole number').min(0, 'Extra grams cannot be negative').max(999, 'Extra grams must be 0-999').default(0),
+  date: z.union([z.string().trim().min(1, 'Deduction date is required'), z.date()]).refine(
+    (val) => !Number.isNaN(new Date(val).getTime()),
+    'Please provide a valid deduction date'
+  ),
+  description: z.string().trim().optional(),
+}).refine((data) => Math.round(data.weightKg * 1000) + data.weightGrams > 0, {
+  message: 'Deducted weight must be greater than zero',
+  path: ['weightKg'],
+});
+
 export const SaleItemSchema = z.object({
   lotId: z.string().trim().min(1, 'Purchase lot is required'),
   productId: z.string().trim().min(1, 'Product is required'),

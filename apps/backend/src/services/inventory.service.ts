@@ -128,6 +128,9 @@ export class InventoryService {
           include: { paymentAccount: true },
           orderBy: { date: 'desc' },
         },
+        weightDeductions: {
+          orderBy: { date: 'desc' },
+        },
         costAdjustments: {
           orderBy: { createdAt: 'desc' },
         },

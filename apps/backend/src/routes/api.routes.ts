@@ -38,6 +38,10 @@ router.delete('/purchases/:id', PurchaseController.delete);
 router.post('/purchases/lots/:lotId/expense', PurchaseController.addExpense);
 router.put('/purchases/expenses/:expenseId', PurchaseController.updateExpense);
 router.delete('/purchases/expenses/:expenseId', PurchaseController.deleteExpense);
+router.post('/purchases/expenses/:expenseId/convert-to-deduction', PurchaseController.convertExpenseToDeduction);
+router.post('/purchases/lots/:lotId/deduction', PurchaseController.addWeightDeduction);
+router.put('/purchases/deductions/:deductionId', PurchaseController.updateWeightDeduction);
+router.delete('/purchases/deductions/:deductionId', PurchaseController.deleteWeightDeduction);
 
 // Sales & Invoices
 router.post('/sales', SaleController.create);

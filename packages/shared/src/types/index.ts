@@ -56,6 +56,13 @@ export const DEFAULT_LOT_EXPENSE_CATEGORIES = [
   'Other stock-related expense',
 ] as const;
 
+export const WEIGHT_DEDUCTION_TYPES = [
+  'Cardboard (Gatta)',
+  'Plastic Shopper',
+  'Damaged Fabric',
+  'Other',
+] as const;
+
 export const DEFAULT_OPERATING_EXPENSE_CATEGORIES = [
   'Rent',
   'Electricity / Utilities',

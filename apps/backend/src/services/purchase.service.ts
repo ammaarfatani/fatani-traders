@@ -395,6 +395,20 @@ export class PurchaseService {
         }
       }
 
+      // 3.55 Create Initial Weight Deduction if packaging/wastage > 0
+      if (totalWastageGrams > 0) {
+        await tx.lotWeightDeduction.create({
+          data: {
+            purchaseId: purchase.id,
+            lotId: lot.id,
+            type: 'Cardboard (Gatta)',
+            grams: totalWastageGrams,
+            date: purchaseDateObj,
+            description: 'Initial packaging / wastage weight recorded on purchase',
+          },
+        });
+      }
+
       // 3.6 Record Inventory Movement
       await tx.inventoryMovement.create({
         data: {
@@ -937,12 +951,16 @@ export class PurchaseService {
           include: {
             product: { include: { category: true } },
             expenses: { include: { paymentAccount: true }, orderBy: { date: 'desc' } },
+            weightDeductions: { orderBy: { date: 'desc' } },
             costAdjustments: { orderBy: { createdAt: 'desc' } },
             movements: { orderBy: { date: 'desc' } },
           },
         },
         expenses: {
           include: { paymentAccount: true },
+          orderBy: { date: 'desc' },
+        },
+        weightDeductions: {
           orderBy: { date: 'desc' },
         },
         paymentAllocations: {
@@ -993,6 +1011,7 @@ export class PurchaseService {
             saleItems: true,
             purchaseReturns: true,
             expenses: true,
+            weightDeductions: true,
           },
         },
         expenses: true,
@@ -1022,6 +1041,17 @@ export class PurchaseService {
             data.weightGrams !== undefined ? data.weightGrams : 0
           )
         : lot.purchasedGrams;
+
+    const wastageExplicitlyChanged =
+      (data.wastageKg !== undefined || data.wastageGrams !== undefined) &&
+      kgAndGramsToGrams(data.wastageKg || 0, data.wastageGrams || 0) !== (lot.wastageGrams || 0);
+
+    if (wastageExplicitlyChanged && (lot.weightDeductions?.length || 0) > 1) {
+      throw new AppError(
+        'This lot has multiple itemized weight deductions. Please edit or delete deductions individually in the Weight Deductions section.',
+        400
+      );
+    }
 
     const newWastageGrams =
       data.wastageKg !== undefined || data.wastageGrams !== undefined
@@ -1174,8 +1204,33 @@ export class PurchaseService {
         }
       }
 
-      // 4.3 Update lot
+      // 4.3 Update lot & sync initial weight deduction record if applicable
       const newAvailableGrams = newUsableGrams - lot.soldGrams - lot.returnedGrams + lot.adjustedGrams;
+      if (wastageExplicitlyChanged) {
+        const existingDeds = lot.weightDeductions || [];
+        if (existingDeds.length === 0 && newWastageGrams > 0) {
+          await tx.lotWeightDeduction.create({
+            data: {
+              purchaseId: purchase.id,
+              lotId: lot.id,
+              type: 'Cardboard (Gatta)',
+              grams: newWastageGrams,
+              date: purchaseDate,
+              description: 'Packaging / wastage weight recorded on lot',
+            },
+          });
+        } else if (existingDeds.length === 1) {
+          if (newWastageGrams === 0) {
+            await tx.lotWeightDeduction.delete({ where: { id: existingDeds[0].id } });
+          } else {
+            await tx.lotWeightDeduction.update({
+              where: { id: existingDeds[0].id },
+              data: { grams: newWastageGrams },
+            });
+          }
+        }
+      }
+
       const updatedLot = await tx.purchaseLot.update({
         where: { id: lot.id },
         data: {
@@ -1369,9 +1424,11 @@ export class PurchaseService {
         await tx.inventoryMovement.deleteMany({where:{lotId:lot.id}});
         await tx.inventoryAdjustment.deleteMany({where:{lotId:lot.id}});
         await tx.costAdjustment.deleteMany({where:{lotId:lot.id}});
+        await tx.lotWeightDeduction.deleteMany({where:{lotId:lot.id}});
         await tx.lotExpense.deleteMany({where:{lotId:lot.id}});
         await tx.purchaseLot.delete({where:{id:lot.id}});
       }
+      await tx.lotWeightDeduction.deleteMany({where:{purchaseId:purchase.id}});
       await tx.lotExpense.deleteMany({where:{purchaseId:purchase.id}});
       await tx.purchase.delete({where:{id:purchase.id}});
 
@@ -1535,5 +1592,460 @@ export class PurchaseService {
     });
 
     return { success: true, message: 'Expense voided and landed cost recalculated successfully' };
+  }
+
+  static async addWeightDeduction(data: {
+    lotId: string;
+    type: string;
+    weightKg: number;
+    weightGrams?: number;
+    date?: string | Date;
+    description?: string;
+    clientRequestId?: string;
+    userId?: string;
+  }) {
+    if (data.clientRequestId?.trim()) {
+      const existing = await prisma.lotWeightDeduction.findFirst({
+        where: { lotId: data.lotId, clientRequestId: data.clientRequestId.trim() },
+        include: { lot: true, purchase: true },
+      });
+      if (existing) {
+        return {
+          deduction: existing,
+          oldCostPerKg: existing.lot.landedCostPerKg,
+          newCostPerKg: existing.lot.landedCostPerKg,
+          newTotalLandedCost: existing.purchase.totalLandedCost,
+          deduplicated: true,
+        };
+      }
+    }
+
+    const lot = await prisma.purchaseLot.findUnique({
+      where: { id: data.lotId },
+      include: { purchase: true },
+    });
+    if (!lot) throw new AppError('Stock lot not found', 404);
+
+    const grams = kgAndGramsToGrams(data.weightKg, data.weightGrams || 0);
+    if (grams <= 0) {
+      throw new AppError('Deducted weight must be greater than zero', 400);
+    }
+
+    const dateObj = data.date ? new Date(data.date) : new Date();
+    if (Number.isNaN(dateObj.getTime())) {
+      throw new AppError('Invalid deduction date provided', 400);
+    }
+
+    const newWastageGrams = (lot.wastageGrams || 0) + grams;
+    const newUsableGrams = lot.purchasedGrams - newWastageGrams;
+    if (newUsableGrams <= 0) {
+      throw new AppError(
+        'Net sellable weight must remain greater than zero (total deductions cannot equal or exceed gross purchased weight)',
+        400
+      );
+    }
+
+    const newAvailableGrams = lot.availableGrams - grams;
+    if (newAvailableGrams < 0) {
+      throw new AppError(
+        `Deduction (${formatWeight(grams)}) exceeds remaining available sellable stock (${formatWeight(lot.availableGrams)})`,
+        400
+      );
+    }
+
+    const result = await prisma.$transaction(async (tx) => {
+      const deduction = await tx.lotWeightDeduction.create({
+        data: {
+          purchaseId: lot.purchaseId,
+          lotId: lot.id,
+          type: data.type.trim(),
+          grams,
+          date: dateObj,
+          description: data.description?.trim() || undefined,
+          clientRequestId: data.clientRequestId?.trim() || null,
+        },
+      });
+
+      await tx.purchaseLot.update({
+        where: { id: lot.id },
+        data: {
+          wastageGrams: newWastageGrams,
+          availableGrams: newAvailableGrams,
+          status: newAvailableGrams === 0 ? 'DEPLETED' : 'ACTIVE',
+        },
+      });
+
+      await tx.inventoryMovement.create({
+        data: {
+          lotId: lot.id,
+          type: 'ADJUSTMENT',
+          gramsChange: -grams,
+          resultingAvailableGrams: newAvailableGrams,
+          referenceType: 'WEIGHT_DEDUCTION',
+          referenceId: deduction.id,
+          date: dateObj,
+          notes: `Weight deduction (${data.type.trim()}): -${formatWeight(grams)}${data.description?.trim() ? ` — ${data.description.trim()}` : ''}`,
+        },
+      });
+
+      const recalc = await this.recalculateLotFinancials(tx, lot.id, {
+        recordCostAdjustment: true,
+        adjustmentAmount: 0,
+        adjustmentDate: dateObj,
+        reason: `Weight deduction added: ${data.type.trim()} (-${formatWeight(grams)})`,
+      });
+
+      return {
+        deduction,
+        oldCostPerKg: recalc.oldCostPerKg,
+        newCostPerKg: recalc.newCostPerKg,
+        newTotalLandedCost: recalc.newTotalLandedCost,
+        landedCost: recalc.landedCost,
+        deduplicated: false,
+      };
+    });
+
+    await logAudit(data.userId, 'ADD_WEIGHT_DEDUCTION', 'LotWeightDeduction', result.deduction.id, {
+      lotNumber: lot.lotNumber,
+      type: data.type.trim(),
+      grams,
+      oldCostPerKg: result.oldCostPerKg,
+      newCostPerKg: result.newCostPerKg,
+    });
+
+    return result;
+  }
+
+  static async updateWeightDeduction(
+    deductionId: string,
+    data: {
+      type?: string;
+      weightKg?: number;
+      weightGrams?: number;
+      date?: string | Date;
+      description?: string | null;
+      userId?: string;
+    }
+  ) {
+    const existing = await prisma.lotWeightDeduction.findUnique({
+      where: { id: deductionId },
+      include: { lot: true, purchase: true },
+    });
+    if (!existing) throw new AppError('Weight deduction record not found', 404);
+
+    const oldGrams = existing.grams;
+    const newGrams =
+      data.weightKg !== undefined || data.weightGrams !== undefined
+        ? kgAndGramsToGrams(
+            data.weightKg !== undefined ? data.weightKg : Math.floor(oldGrams / 1000),
+            data.weightGrams !== undefined ? data.weightGrams : 0
+          )
+        : oldGrams;
+
+    if (newGrams <= 0) {
+      throw new AppError('Deducted weight must be greater than zero', 400);
+    }
+
+    const newDate = data.date ? new Date(data.date) : existing.date;
+    if (Number.isNaN(newDate.getTime())) {
+      throw new AppError('Invalid deduction date provided', 400);
+    }
+
+    const deltaGrams = newGrams - oldGrams;
+    const newWastageGrams = (existing.lot.wastageGrams || 0) + deltaGrams;
+    const newUsableGrams = existing.lot.purchasedGrams - newWastageGrams;
+    if (newUsableGrams <= 0) {
+      throw new AppError(
+        'Net sellable weight must remain greater than zero (total deductions cannot equal or exceed gross purchased weight)',
+        400
+      );
+    }
+
+    const newAvailableGrams = existing.lot.availableGrams - deltaGrams;
+    if (newAvailableGrams < 0) {
+      throw new AppError(
+        `Updated deduction exceeds remaining available sellable stock (${formatWeight(existing.lot.availableGrams)})`,
+        400
+      );
+    }
+
+    const updatedType = data.type?.trim() || existing.type;
+
+    const result = await prisma.$transaction(async (tx) => {
+      const updated = await tx.lotWeightDeduction.update({
+        where: { id: deductionId },
+        data: {
+          type: updatedType,
+          grams: newGrams,
+          date: newDate,
+          description:
+            data.description !== undefined ? (data.description?.trim() || null) : existing.description,
+        },
+      });
+
+      if (deltaGrams !== 0) {
+        await tx.purchaseLot.update({
+          where: { id: existing.lotId },
+          data: {
+            wastageGrams: newWastageGrams,
+            availableGrams: newAvailableGrams,
+            status: newAvailableGrams === 0 ? 'DEPLETED' : 'ACTIVE',
+          },
+        });
+
+        await tx.inventoryMovement.create({
+          data: {
+            lotId: existing.lotId,
+            type: 'ADJUSTMENT',
+            gramsChange: -deltaGrams,
+            resultingAvailableGrams: newAvailableGrams,
+            referenceType: 'WEIGHT_DEDUCTION_CORRECTION',
+            referenceId: existing.id,
+            date: newDate,
+            notes: `Weight deduction updated (${updatedType}): ${formatWeight(oldGrams)} -> ${formatWeight(newGrams)}`,
+          },
+        });
+      }
+
+      const recalc = await this.recalculateLotFinancials(tx, existing.lotId, {
+        recordCostAdjustment: deltaGrams !== 0,
+        adjustmentAmount: 0,
+        adjustmentDate: newDate,
+        reason: `Weight deduction updated: ${updatedType} (${formatWeight(oldGrams)} -> ${formatWeight(newGrams)})`,
+      });
+
+      return {
+        deduction: updated,
+        oldCostPerKg: recalc.oldCostPerKg,
+        newCostPerKg: recalc.newCostPerKg,
+        newTotalLandedCost: recalc.newTotalLandedCost,
+        landedCost: recalc.landedCost,
+      };
+    });
+
+    await logAudit(data.userId, 'UPDATE_WEIGHT_DEDUCTION', 'LotWeightDeduction', existing.id, {
+      lotNumber: existing.lot.lotNumber,
+      oldGrams,
+      newGrams,
+      deltaGrams,
+      oldCostPerKg: result.oldCostPerKg,
+      newCostPerKg: result.newCostPerKg,
+    });
+
+    return result;
+  }
+
+  static async deleteWeightDeduction(deductionId: string, userId?: string) {
+    const existing = await prisma.lotWeightDeduction.findUnique({
+      where: { id: deductionId },
+      include: { lot: true, purchase: true },
+    });
+    if (!existing) throw new AppError('Weight deduction record not found', 404);
+
+    const grams = existing.grams;
+    const newWastageGrams = Math.max(0, (existing.lot.wastageGrams || 0) - grams);
+    const newAvailableGrams = existing.lot.availableGrams + grams;
+
+    const result = await prisma.$transaction(async (tx) => {
+      await tx.lotWeightDeduction.delete({ where: { id: deductionId } });
+
+      await tx.purchaseLot.update({
+        where: { id: existing.lotId },
+        data: {
+          wastageGrams: newWastageGrams,
+          availableGrams: newAvailableGrams,
+          status: newAvailableGrams === 0 ? 'DEPLETED' : 'ACTIVE',
+        },
+      });
+
+      await tx.inventoryMovement.create({
+        data: {
+          lotId: existing.lotId,
+          type: 'ADJUSTMENT',
+          gramsChange: grams,
+          resultingAvailableGrams: newAvailableGrams,
+          referenceType: 'WEIGHT_DEDUCTION_REVERSAL',
+          referenceId: existing.id,
+          date: new Date(),
+          notes: `Weight deduction deleted (${existing.type}): +${formatWeight(grams)} restored to sellable stock`,
+        },
+      });
+
+      const recalc = await this.recalculateLotFinancials(tx, existing.lotId, {
+        recordCostAdjustment: true,
+        adjustmentAmount: 0,
+        adjustmentDate: new Date(),
+        reason: `Weight deduction deleted: ${existing.type} (+${formatWeight(grams)} restored)`,
+      });
+
+      return recalc;
+    });
+
+    await logAudit(userId, 'DELETE_WEIGHT_DEDUCTION', 'LotWeightDeduction', existing.id, {
+      lotNumber: existing.lot.lotNumber,
+      type: existing.type,
+      grams,
+      oldCostPerKg: result.oldCostPerKg,
+      newCostPerKg: result.newCostPerKg,
+    });
+
+    return {
+      success: true,
+      message: 'Weight deduction deleted and net sellable weight & landed cost recalculated',
+      newCostPerKg: result.newCostPerKg,
+      newTotalLandedCost: result.newTotalLandedCost,
+    };
+  }
+
+  /**
+   * Safely converts an incorrectly recorded monetary packaging/wastage LotExpense
+   * into an itemized LotWeightDeduction inside a single ACID transaction,
+   * preserving audit trail via soft-void + CostAdjustment.
+   */
+  static async convertExpenseToWeightDeduction(
+    expenseId: string,
+    data: {
+      type: string;
+      weightKg: number;
+      weightGrams?: number;
+      date?: string | Date;
+      description?: string;
+      userId?: string;
+    }
+  ) {
+    const expense = await prisma.lotExpense.findUnique({
+      where: { id: expenseId },
+      include: { purchase: true, lot: true },
+    });
+    if (!expense) throw new AppError('Lot expense not found', 404);
+    if (expense.isVoided) throw new AppError('Voided expense cannot be converted', 400);
+
+    const grams = kgAndGramsToGrams(data.weightKg, data.weightGrams || 0);
+    if (grams <= 0) {
+      throw new AppError('Deducted weight must be greater than zero', 400);
+    }
+
+    const dateObj = data.date ? new Date(data.date) : expense.date;
+    if (Number.isNaN(dateObj.getTime())) {
+      throw new AppError('Invalid deduction date provided', 400);
+    }
+
+    const newWastageGrams = (expense.lot.wastageGrams || 0) + grams;
+    const newUsableGrams = expense.lot.purchasedGrams - newWastageGrams;
+    if (newUsableGrams <= 0) {
+      throw new AppError(
+        'Net sellable weight must remain greater than zero (total deductions cannot equal or exceed gross purchased weight)',
+        400
+      );
+    }
+
+    const newAvailableGrams = expense.lot.availableGrams - grams;
+    if (newAvailableGrams < 0) {
+      throw new AppError(
+        `Deduction (${formatWeight(grams)}) exceeds remaining available sellable stock (${formatWeight(expense.lot.availableGrams)})`,
+        400
+      );
+    }
+
+    const voidNote = `Converted monetary packaging expense (${expense.category}: PKR ${expense.amount}) to ${formatWeight(grams)} ${data.type.trim()} weight deduction`;
+
+    const result = await prisma.$transaction(async (tx) => {
+      await tx.lotExpense.update({
+        where: { id: expenseId },
+        data: {
+          isVoided: true,
+          voidedAt: new Date(),
+          voidReason: voidNote,
+        },
+      });
+
+      if (expense.isPaid && expense.paymentAccountId) {
+        const account = await tx.financialAccount.findUnique({ where: { id: expense.paymentAccountId } });
+        if (account) {
+          const newAccBal = roundMoney(account.currentBalance + expense.amount);
+          await tx.financialAccount.update({
+            where: { id: account.id },
+            data: { currentBalance: newAccBal },
+          });
+          await tx.financialTransaction.create({
+            data: {
+              accountId: account.id,
+              type: 'INFLOW',
+              amount: expense.amount,
+              balanceAfter: newAccBal,
+              referenceType: 'LOT_EXPENSE_CONVERSION_REVERSAL',
+              referenceId: expense.id,
+              date: new Date(),
+              description: `Reversal of converted packaging expense for Lot ${expense.lot.lotNumber}`,
+            },
+          });
+        }
+      }
+
+      const deduction = await tx.lotWeightDeduction.create({
+        data: {
+          purchaseId: expense.purchaseId,
+          lotId: expense.lotId,
+          type: data.type.trim(),
+          grams,
+          date: dateObj,
+          description:
+            data.description?.trim() ||
+            expense.customName ||
+            expense.notes ||
+            `Converted from monetary expense (${expense.category})`,
+        },
+      });
+
+      await tx.purchaseLot.update({
+        where: { id: expense.lotId },
+        data: {
+          wastageGrams: newWastageGrams,
+          availableGrams: newAvailableGrams,
+          status: newAvailableGrams === 0 ? 'DEPLETED' : 'ACTIVE',
+        },
+      });
+
+      await tx.inventoryMovement.create({
+        data: {
+          lotId: expense.lotId,
+          type: 'ADJUSTMENT',
+          gramsChange: -grams,
+          resultingAvailableGrams: newAvailableGrams,
+          referenceType: 'WEIGHT_DEDUCTION',
+          referenceId: deduction.id,
+          date: dateObj,
+          notes: voidNote,
+        },
+      });
+
+      const recalc = await this.recalculateLotFinancials(tx, expense.lotId, {
+        recordCostAdjustment: true,
+        expenseId: expense.id,
+        adjustmentAmount: expense.isCapitalized ? -expense.amount : 0,
+        adjustmentDate: dateObj,
+        reason: voidNote,
+      });
+
+      return {
+        voidedExpenseId: expense.id,
+        deduction,
+        oldCostPerKg: recalc.oldCostPerKg,
+        newCostPerKg: recalc.newCostPerKg,
+        newTotalLandedCost: recalc.newTotalLandedCost,
+        landedCost: recalc.landedCost,
+      };
+    });
+
+    await logAudit(data.userId, 'CONVERT_EXPENSE_TO_WEIGHT_DEDUCTION', 'LotWeightDeduction', result.deduction.id, {
+      expenseId: expense.id,
+      expenseAmount: expense.amount,
+      grams,
+      type: data.type.trim(),
+      oldCostPerKg: result.oldCostPerKg,
+      newCostPerKg: result.newCostPerKg,
+    });
+
+    return result;
   }
 }

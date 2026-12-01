@@ -5,6 +5,9 @@ import {
   PurchaseUpdateSchema,
   PostPurchaseExpenseSchema,
   LotExpenseUpdateSchema,
+  WeightDeductionCreateSchema,
+  WeightDeductionUpdateSchema,
+  ConvertExpenseToDeductionSchema,
 } from '@fatani/shared';
 import { AppError } from '../middleware/errorHandler';
 
@@ -176,6 +179,89 @@ export class PurchaseController {
       return res.status(200).json({
         success: true,
         message: result.message,
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  static async addWeightDeduction(req: Request, res: Response, next: NextFunction) {
+    try {
+      const rawLotId = Array.isArray(req.params.lotId) ? req.params.lotId[0] : req.params.lotId;
+      const lotId = assertValidId(rawLotId, 'stock lot');
+      const validated = WeightDeductionCreateSchema.parse(req.body);
+      const result = await PurchaseService.addWeightDeduction({
+        ...validated,
+        lotId,
+        userId: req.user?.id,
+      });
+
+      return res.status(200).json({
+        success: true,
+        message: result.deduplicated
+          ? 'Weight deduction already recorded for this request'
+          : 'Weight deduction recorded and net sellable weight & landed cost updated',
+        data: result,
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  static async updateWeightDeduction(req: Request, res: Response, next: NextFunction) {
+    try {
+      const rawDeductionId = Array.isArray(req.params.deductionId)
+        ? req.params.deductionId[0]
+        : req.params.deductionId;
+      const deductionId = assertValidId(rawDeductionId, 'weight deduction');
+      const validated = WeightDeductionUpdateSchema.parse(req.body);
+      const result = await PurchaseService.updateWeightDeduction(deductionId, {
+        ...validated,
+        userId: req.user?.id,
+      });
+
+      return res.status(200).json({
+        success: true,
+        message: 'Weight deduction updated and landed cost recalculated',
+        data: result,
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  static async deleteWeightDeduction(req: Request, res: Response, next: NextFunction) {
+    try {
+      const rawDeductionId = Array.isArray(req.params.deductionId)
+        ? req.params.deductionId[0]
+        : req.params.deductionId;
+      const deductionId = assertValidId(rawDeductionId, 'weight deduction');
+      const result = await PurchaseService.deleteWeightDeduction(deductionId, req.user?.id);
+
+      return res.status(200).json({
+        success: true,
+        message: result.message,
+        data: result,
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  static async convertExpenseToDeduction(req: Request, res: Response, next: NextFunction) {
+    try {
+      const rawExpenseId = Array.isArray(req.params.expenseId) ? req.params.expenseId[0] : req.params.expenseId;
+      const expenseId = assertValidId(rawExpenseId, 'lot expense');
+      const validated = ConvertExpenseToDeductionSchema.parse(req.body);
+      const result = await PurchaseService.convertExpenseToWeightDeduction(expenseId, {
+        ...validated,
+        userId: req.user?.id,
+      });
+
+      return res.status(200).json({
+        success: true,
+        message: 'Monetary packaging expense converted to weight deduction and landed cost recalculated',
+        data: result,
       });
     } catch (err) {
       next(err);

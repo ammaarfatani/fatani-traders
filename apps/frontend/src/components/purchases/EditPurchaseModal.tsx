@@ -71,6 +71,7 @@ export function EditPurchaseModal({
 
   if (!isOpen || !purchase) return null;
 
+  const hasMultipleDeductions = (lot?.weightDeductions?.length || 0) > 1;
   const minUsableGrams = (lot?.soldGrams || 0) + (lot?.returnedGrams || 0) - (lot?.adjustedGrams || 0);
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -118,18 +119,22 @@ export function EditPurchaseModal({
 
     setIsLoading(true);
     try {
-      await api.put(`/purchases/${purchase.id}`, {
+      const payload: Record<string, any> = {
         fabricName: fabricName.trim(),
         supplierId: supplierId || null,
         weightKg: kg,
         weightGrams: g,
-        wastageKg: wKg,
-        wastageGrams: wG,
         purchaseRatePerKg,
         purchaseDate,
         invoiceRefNumber: invoiceRefNumber.trim() || undefined,
         notes: notes.trim() || undefined,
-      });
+      };
+      if (!hasMultipleDeductions) {
+        payload.wastageKg = wKg;
+        payload.wastageGrams = wG;
+      }
+
+      await api.put(`/purchases/${purchase.id}`, payload);
 
       onSuccess('Stock lot & landed cost updated successfully.');
       onClose();
@@ -263,40 +268,51 @@ export function EditPurchaseModal({
             <label className="font-semibold text-gray-700 block mb-1">
               Packaging & Wastage Weight <span className="text-gray-400 font-normal">(Non-sellable, Optional)</span>
             </label>
-            <div className="grid grid-cols-2 gap-3">
-              <div className="relative">
-                <input
-                  type="number"
-                  min="0"
-                  step="any"
-                  value={wastageKg}
-                  onChange={(e) =>
-                    setWastageKg(e.target.value === '' ? '' : parseFloat(e.target.value))
-                  }
-                  placeholder="0"
-                  className="w-full px-3 py-2 pr-9 border border-gray-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-brand-fabric/20 focus:border-brand-fabric font-mono font-bold"
-                />
-                <span className="absolute right-3 top-2.5 text-gray-400 font-semibold text-[10px]">
-                  KG
-                </span>
+            {hasMultipleDeductions ? (
+              <div className="p-3 rounded-xl border border-amber-200 bg-amber-50 text-xs text-amber-900">
+                <p className="font-semibold">
+                  Multiple itemized weight deductions recorded ({lot?.weightDeductions?.length}).
+                </p>
+                <p className="text-[11px] text-amber-800 mt-0.5">
+                  Total deducted weight ({((lot?.wastageGrams || 0) / 1000).toFixed(3)} KG) is managed individually in the Weight Deductions section on the purchase/lot page.
+                </p>
               </div>
-              <div className="relative">
-                <input
-                  type="number"
-                  min="0"
-                  max="999"
-                  value={wastageGrams}
-                  onChange={(e) =>
-                    setWastageGrams(e.target.value === '' ? '' : parseInt(e.target.value, 10))
-                  }
-                  placeholder="0"
-                  className="w-full px-3 py-2 pr-9 border border-gray-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-brand-fabric/20 focus:border-brand-fabric font-mono font-bold"
-                />
-                <span className="absolute right-3 top-2.5 text-gray-400 font-semibold text-[10px]">
-                  g
-                </span>
+            ) : (
+              <div className="grid grid-cols-2 gap-3">
+                <div className="relative">
+                  <input
+                    type="number"
+                    min="0"
+                    step="any"
+                    value={wastageKg}
+                    onChange={(e) =>
+                      setWastageKg(e.target.value === '' ? '' : parseFloat(e.target.value))
+                    }
+                    placeholder="0"
+                    className="w-full px-3 py-2 pr-9 border border-gray-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-brand-fabric/20 focus:border-brand-fabric font-mono font-bold"
+                  />
+                  <span className="absolute right-3 top-2.5 text-gray-400 font-semibold text-[10px]">
+                    KG
+                  </span>
+                </div>
+                <div className="relative">
+                  <input
+                    type="number"
+                    min="0"
+                    max="999"
+                    value={wastageGrams}
+                    onChange={(e) =>
+                      setWastageGrams(e.target.value === '' ? '' : parseInt(e.target.value, 10))
+                    }
+                    placeholder="0"
+                    className="w-full px-3 py-2 pr-9 border border-gray-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-brand-fabric/20 focus:border-brand-fabric font-mono font-bold"
+                  />
+                  <span className="absolute right-3 top-2.5 text-gray-400 font-semibold text-[10px]">
+                    g
+                  </span>
+                </div>
               </div>
-            </div>
+            )}
           </div>
 
           {/* Purchase Rate per KG & Date */}

@@ -120,22 +120,23 @@ model FinancialAccount {
 }
 
 model Purchase {
-  id                  String              @id @default(auto()) @map("_id") @db.ObjectId
-  purchaseNumber      String              @unique
-  supplierId          String?             @db.ObjectId
+  id                  String               @id @default(auto()) @map("_id") @db.ObjectId
+  purchaseNumber      String               @unique
+  supplierId          String?              @db.ObjectId
   purchaseDate        DateTime
   invoiceRefNumber    String?
   baseCost            Float
-  totalExpenses       Float               @default(0)
+  totalExpenses       Float                @default(0)
   totalLandedCost     Float
-  paidAmount          Float               @default(0)
-  balanceAmount       Float               @default(0)
+  paidAmount          Float                @default(0)
+  balanceAmount       Float                @default(0)
   notes               String?
-  createdAt           DateTime            @default(now())
-  updatedAt           DateTime            @updatedAt
-  supplier            Supplier?           @relation(fields: [supplierId], references: [id])
+  createdAt           DateTime             @default(now())
+  updatedAt           DateTime             @updatedAt
+  supplier            Supplier?            @relation(fields: [supplierId], references: [id])
   lots                PurchaseLot[]
   expenses            LotExpense[]
+  weightDeductions    LotWeightDeduction[]
   paymentAllocations  PaymentAllocation[]
   purchaseReturns     PurchaseReturn[]
   payments            Payment[]
@@ -162,6 +163,7 @@ model PurchaseLot {
   purchase          Purchase              @relation(fields: [purchaseId], references: [id])
   product           Product               @relation(fields: [productId], references: [id])
   expenses          LotExpense[]
+  weightDeductions  LotWeightDeduction[]
   costAdjustments   CostAdjustment[]
   saleItems         SaleItem[]
   movements         InventoryMovement[]
@@ -171,6 +173,25 @@ model PurchaseLot {
   @@index([productId, status])
   @@index([status, availableGrams])
   @@index([purchaseId])
+}
+
+model LotWeightDeduction {
+  id              String      @id @default(auto()) @map("_id") @db.ObjectId
+  purchaseId      String      @db.ObjectId
+  lotId           String      @db.ObjectId
+  type            String
+  grams           Int
+  date            DateTime    @default(now())
+  description     String?
+  clientRequestId String?
+  createdAt       DateTime    @default(now())
+  updatedAt       DateTime?   @updatedAt
+  purchase        Purchase    @relation(fields: [purchaseId], references: [id])
+  lot             PurchaseLot @relation(fields: [lotId], references: [id])
+
+  @@index([lotId])
+  @@index([purchaseId])
+  @@index([lotId, clientRequestId])
 }
 
 model LotExpense {

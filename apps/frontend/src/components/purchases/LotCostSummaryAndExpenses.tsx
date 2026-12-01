@@ -17,11 +17,24 @@ import {
   Receipt,
   TrendingUp,
   X,
+  ArrowRightLeft,
+  AlertTriangle,
 } from 'lucide-react';
 import { api } from '@/lib/api';
 import { AddLotExpenseModal } from './AddLotExpenseModal';
 import { EditLotExpenseModal } from './EditLotExpenseModal';
+import { LotWeightDeductionModal } from './LotWeightDeductionModal';
+import { ConvertExpenseToDeductionModal } from './ConvertExpenseToDeductionModal';
 import { ConfirmDeleteModal } from '@/components/ui/ConfirmDeleteModal';
+
+const PACKAGING_EXPENSE_REGEX = /cardboard|gatta|shopper|plastic|pack|wastage|tare|cone|tube/i;
+
+function isSuspectPackagingExpense(exp: any): boolean {
+  if (!exp || exp.isVoided) return false;
+  return PACKAGING_EXPENSE_REGEX.test(
+    `${exp.category || ''} ${exp.customName || ''} ${exp.notes || ''}`
+  );
+}
 
 interface LotCostSummaryAndExpensesProps {
   lot: any;
@@ -39,6 +52,10 @@ export function LotCostSummaryAndExpenses({
   const [editingExpense, setEditingExpense] = useState<any | null>(null);
   const [voidingExpense, setVoidingExpense] = useState<any | null>(null);
   const [showVoided, setShowVoided] = useState(false);
+  const [isAddDeductionOpen, setIsAddDeductionOpen] = useState(false);
+  const [editingDeduction, setEditingDeduction] = useState<any | null>(null);
+  const [deletingDeduction, setDeletingDeduction] = useState<any | null>(null);
+  const [convertingExpense, setConvertingExpense] = useState<any | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
 
   const expensesList: any[] = useMemo(() => {
@@ -47,6 +64,13 @@ export function LotCostSummaryAndExpenses({
       (a, b) => new Date(b.date || b.createdAt).getTime() - new Date(a.date || a.createdAt).getTime()
     );
   }, [lot?.expenses, purchase?.expenses]);
+
+  const deductionsList: any[] = useMemo(() => {
+    const raw = lot?.weightDeductions || purchase?.weightDeductions || [];
+    return [...raw].sort(
+      (a, b) => new Date(b.date || b.createdAt).getTime() - new Date(a.date || a.createdAt).getTime()
+    );
+  }, [lot?.weightDeductions, purchase?.weightDeductions]);
 
   const activeExpenses = useMemo(
     () => expensesList.filter((e) => !e.isVoided),
@@ -97,7 +121,17 @@ export function LotCostSummaryAndExpenses({
     handleSuccess(`Expense "${voidedLabel}" voided and landed cost recalculated.`);
   };
 
+  const handleConfirmDeleteDeduction = async () => {
+    if (!deletingDeduction) return;
+    await api.delete(`/purchases/deductions/${deletingDeduction.id}`);
+    const label = `${deletingDeduction.type} (${formatWeight(deletingDeduction.grams)})`;
+    setDeletingDeduction(null);
+    handleSuccess(`Weight deduction "${label}" deleted and net sellable weight recalculated.`);
+  };
+
   if (!lot || !costSummary) return null;
+
+  const suspectPackagingExpensesCount = activeExpenses.filter(isSuspectPackagingExpense).length;
 
   return (
     <div className="space-y-5">
@@ -122,7 +156,34 @@ export function LotCostSummaryAndExpenses({
       )}
 
       {showWeightAndCostCards && (
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+        <div className="space-y-4">
+          {/* Quick Actions Bar: Keep Expenses & Weight Deductions side-by-side */}
+          <div className="flex flex-wrap items-center justify-between gap-3 bg-white px-4 py-3 rounded-2xl border border-brand-muted shadow-subtle">
+            <div className="text-xs text-gray-600">
+              <span className="font-bold text-brand-charcoal">Lot Adjustments:</span>{' '}
+              Add monetary expenses or record non-sellable packaging/wastage weight deductions separately.
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setIsAddDeductionOpen(true)}
+                className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 font-semibold text-xs shadow-sm active:scale-95 transition"
+              >
+                <Scale className="w-4 h-4 text-amber-700" />
+                <span>Add Weight Deduction</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setIsAddOpen(true)}
+                className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-brand-deep hover:bg-brand-fabric text-white font-semibold text-xs shadow-sm active:scale-95 transition"
+              >
+                <Plus className="w-4 h-4" />
+                <span>Add Expense</span>
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
           {/* Purchase Information */}
           <div className="bg-white p-5 rounded-2xl border border-brand-muted shadow-subtle space-y-3">
             <div className="flex items-center gap-2 pb-2.5 border-b border-gray-100">
@@ -175,7 +236,7 @@ export function LotCostSummaryAndExpenses({
                 </span>
               </div>
               <div className="flex justify-between items-center pt-1.5 border-t border-gray-100">
-                <span className="font-semibold text-gray-700">Net Usable Fabric Weight</span>
+                <span className="font-semibold text-gray-700">Net Sellable Fabric Weight</span>
                 <span className="font-extrabold font-mono text-brand-fabric">
                   {formatWeight(costSummary.usableGrams)}
                 </span>
@@ -236,7 +297,164 @@ export function LotCostSummaryAndExpenses({
             </div>
           </div>
         </div>
+        </div>
       )}
+
+      {/* Weight Deductions (Non-Sellable Packaging & Wastage) Section */}
+      <div className="bg-white p-5 sm:p-6 rounded-2xl border border-brand-muted shadow-subtle space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-gray-100">
+          <div className="flex items-center gap-2.5">
+            <Scale className="w-5 h-5 text-amber-700" />
+            <div>
+              <h2 className="font-bold text-base text-brand-charcoal">
+                Stock Weight Deductions
+              </h2>
+              <p className="text-[11px] text-gray-500">
+                Total Deducted (Non-Sellable):{' '}
+                <strong className="text-amber-800">{formatWeight(costSummary.wastageGrams)}</strong>
+                <span className="ml-2 text-gray-400">
+                  (Reduces net sellable KG without double-counting cost)
+                </span>
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setIsAddDeductionOpen(true)}
+              className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 font-semibold text-xs shadow-sm active:scale-95 transition"
+            >
+              <Plus className="w-4 h-4" />
+              <span>Add Weight Deduction</span>
+            </button>
+            {!showWeightAndCostCards && (
+              <button
+                type="button"
+                onClick={() => setIsAddOpen(true)}
+                className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-brand-deep hover:bg-brand-fabric text-white font-semibold text-xs shadow-sm active:scale-95 transition"
+              >
+                <Plus className="w-4 h-4" />
+                <span>Add Expense</span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        {deductionsList.length === 0 ? (
+          <div className="py-5 text-center space-y-1.5">
+            {costSummary.wastageGrams > 0 ? (
+              <p className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-xl px-3 py-2 inline-block">
+                Legacy lump-sum wastage of <strong>{formatWeight(costSummary.wastageGrams)}</strong> is recorded on this lot. Adding itemized weight deductions here will replace or break down that amount cleanly.
+              </p>
+            ) : (
+              <>
+                <p className="text-xs text-gray-400">
+                  No non-sellable weight deductions (Cardboard/Gatta, Plastic Shopper, Damaged Fabric) recorded for this lot yet.
+                </p>
+                <p className="text-[11px] text-gray-400">
+                  Record packaging tare weights here so net sellable fabric KG and Actual Landed Cost / KG stay accurate.
+                </p>
+              </>
+            )}
+          </div>
+        ) : (
+          <>
+            {/* Desktop Table */}
+            <div className="hidden sm:block overflow-x-auto">
+              <table className="w-full text-xs">
+                <thead>
+                  <tr className="border-b border-gray-100 text-gray-400 text-left font-bold uppercase tracking-wider text-[10px]">
+                    <th className="py-2.5">Deduction Type</th>
+                    <th className="py-2.5">Description</th>
+                    <th className="py-2.5">Date</th>
+                    <th className="py-2.5 text-right">Weight (KG / g)</th>
+                    <th className="py-2.5 text-right w-24">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-gray-100">
+                  {deductionsList.map((ded: any) => (
+                    <tr key={ded.id} className="hover:bg-amber-50/40">
+                      <td className="py-3 font-semibold text-brand-charcoal">{ded.type}</td>
+                      <td className="py-3 text-gray-600">{ded.description || '-'}</td>
+                      <td className="py-3 text-gray-500">
+                        {ded.date ? new Date(ded.date).toLocaleDateString() : '-'}
+                      </td>
+                      <td className="py-3 text-right font-bold font-mono text-amber-800">
+                        -{formatWeight(ded.grams)}
+                        <span className="block text-[10px] font-normal text-gray-400">
+                          {Math.floor((ded.grams || 0) / 1000)} KG {(ded.grams || 0) % 1000} g
+                        </span>
+                      </td>
+                      <td className="py-3 text-right">
+                        <div className="flex items-center justify-end gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setEditingDeduction(ded)}
+                            className="p-1.5 rounded-lg text-gray-400 hover:text-brand-fabric hover:bg-brand-light transition"
+                            title="Edit Weight Deduction"
+                          >
+                            <Edit className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setDeletingDeduction(ded)}
+                            className="p-1.5 rounded-lg text-gray-400 hover:text-red-600 hover:bg-red-50 transition"
+                            title="Delete Weight Deduction"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+
+            {/* Mobile Cards */}
+            <div className="sm:hidden space-y-2.5">
+              {deductionsList.map((ded: any) => (
+                <div
+                  key={ded.id}
+                  className="p-3.5 rounded-xl border border-amber-200 bg-amber-50/40 space-y-2"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <span className="font-bold text-xs text-brand-charcoal">{ded.type}</span>
+                      <p className="text-[11px] text-gray-500 mt-0.5">
+                        {ded.date ? new Date(ded.date).toLocaleDateString() : '-'}
+                        {ded.description && ` • ${ded.description}`}
+                      </p>
+                    </div>
+                    <p className="text-sm font-extrabold font-mono text-amber-800">
+                      -{formatWeight(ded.grams)}
+                    </p>
+                  </div>
+                  <div className="flex items-center justify-end gap-2 pt-2 border-t border-amber-100">
+                    <button
+                      type="button"
+                      onClick={() => setEditingDeduction(ded)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-brand-muted bg-white text-xs font-semibold text-brand-charcoal"
+                    >
+                      <Edit className="w-3 h-3" />
+                      <span>Edit</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setDeletingDeduction(ded)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-red-200 bg-white text-xs font-semibold text-red-600"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                      <span>Delete</span>
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </>
+        )}
+      </div>
 
       {/* Stock-Specific Expenses Management Section */}
       <div className="bg-white p-5 sm:p-6 rounded-2xl border border-brand-muted shadow-subtle space-y-4">
@@ -272,6 +490,20 @@ export function LotCostSummaryAndExpenses({
           </button>
         </div>
 
+        {suspectPackagingExpensesCount > 0 && (
+          <div className="flex items-start gap-2.5 p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900">
+            <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+            <div>
+              <p className="font-semibold">
+                {suspectPackagingExpensesCount} monetary expense{suspectPackagingExpensesCount > 1 ? 's look' : ' looks'} like packaging/tare weight (Cardboard / Gatta / Plastic Shopper).
+              </p>
+              <p className="text-[11px] text-amber-800 mt-0.5">
+                Packaging weight is already part of Gross Purchase Weight. Click <strong>Convert to Weight</strong> on the row if you want to void the monetary double-count and record it as a KG/gram weight deduction instead.
+              </p>
+            </div>
+          </div>
+        )}
+
         {visibleExpenses.length === 0 ? (
           <div className="py-6 text-center space-y-2">
             <p className="text-xs text-gray-400">
@@ -302,12 +534,19 @@ export function LotCostSummaryAndExpenses({
                       className={`hover:bg-brand-light/30 ${exp.isVoided ? 'opacity-55 bg-gray-50' : ''}`}
                     >
                       <td className="py-3 font-semibold text-brand-charcoal">
-                        <span>{exp.category}</span>
-                        {exp.isVoided && (
-                          <span className="ml-2 text-[10px] px-1.5 py-0.5 rounded bg-red-100 text-red-700 font-bold uppercase">
-                            Voided
-                          </span>
-                        )}
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span>{exp.category}</span>
+                          {exp.isVoided && (
+                            <span className="text-[10px] px-1.5 py-0.5 rounded bg-red-100 text-red-700 font-bold uppercase">
+                              Voided
+                            </span>
+                          )}
+                          {isSuspectPackagingExpense(exp) && (
+                            <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 font-semibold">
+                              Packaging cost? Convert to weight
+                            </span>
+                          )}
+                        </div>
                       </td>
                       <td className="py-3 text-gray-600">
                         {exp.customName || exp.notes || '-'}
@@ -323,7 +562,19 @@ export function LotCostSummaryAndExpenses({
                       </td>
                       <td className="py-3 text-right">
                         {!exp.isVoided ? (
-                          <div className="flex items-center justify-end gap-1.5">
+                          <div className="flex items-center justify-end gap-1">
+                            <button
+                              type="button"
+                              onClick={() => setConvertingExpense(exp)}
+                              className={`p-1.5 rounded-lg transition ${
+                                isSuspectPackagingExpense(exp)
+                                  ? 'text-amber-700 bg-amber-50 hover:bg-amber-100'
+                                  : 'text-gray-400 hover:text-amber-700 hover:bg-amber-50'
+                              }`}
+                              title="Convert to Weight Deduction"
+                            >
+                              <ArrowRightLeft className="w-3.5 h-3.5" />
+                            </button>
                             <button
                               type="button"
                               onClick={() => setEditingExpense(exp)}
@@ -362,11 +613,16 @@ export function LotCostSummaryAndExpenses({
                 >
                   <div className="flex items-start justify-between gap-2">
                     <div>
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-1.5">
                         <span className="font-bold text-xs text-brand-charcoal">{exp.category}</span>
                         {exp.isVoided && (
                           <span className="text-[10px] px-1.5 py-0.5 rounded bg-red-100 text-red-700 font-bold uppercase">
                             Voided
+                          </span>
+                        )}
+                        {isSuspectPackagingExpense(exp) && (
+                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 font-semibold">
+                            Packaging? Convert to weight
                           </span>
                         )}
                       </div>
@@ -381,7 +637,15 @@ export function LotCostSummaryAndExpenses({
                   </div>
 
                   {!exp.isVoided && (
-                    <div className="flex items-center justify-end gap-2 pt-2 border-t border-gray-100">
+                    <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-gray-100">
+                      <button
+                        type="button"
+                        onClick={() => setConvertingExpense(exp)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-amber-300 bg-amber-50 text-xs font-semibold text-amber-900"
+                      >
+                        <ArrowRightLeft className="w-3 h-3" />
+                        <span>Convert to Weight</span>
+                      </button>
                       <button
                         type="button"
                         onClick={() => setEditingExpense(exp)}
@@ -440,6 +704,48 @@ export function LotCostSummaryAndExpenses({
           'Does not modify supplier payable balances.',
         ]}
         confirmButtonText="Void Expense"
+      />
+
+      {/* Add / Edit Weight Deduction Modal */}
+      <LotWeightDeductionModal
+        isOpen={isAddDeductionOpen || !!editingDeduction}
+        onClose={() => {
+          setIsAddDeductionOpen(false);
+          setEditingDeduction(null);
+        }}
+        onSuccess={handleSuccess}
+        lot={lot}
+        deduction={editingDeduction}
+      />
+
+      {/* Convert Packaging Expense to Weight Deduction Modal */}
+      <ConvertExpenseToDeductionModal
+        isOpen={!!convertingExpense}
+        onClose={() => setConvertingExpense(null)}
+        onSuccess={handleSuccess}
+        expense={convertingExpense}
+        lot={{ ...lot, expenses: expensesList }}
+      />
+
+      {/* Delete Weight Deduction Confirmation Modal */}
+      <ConfirmDeleteModal
+        isOpen={!!deletingDeduction}
+        onClose={() => setDeletingDeduction(null)}
+        onConfirm={handleConfirmDeleteDeduction}
+        title="Delete Weight Deduction"
+        description="Are you sure you want to delete this weight deduction record? Net sellable fabric weight and Actual Landed Cost / KG will be recalculated."
+        itemIdentifier={
+          deletingDeduction
+            ? `${deletingDeduction.type} (-${formatWeight(deletingDeduction.grams)})`
+            : ''
+        }
+        consequences={[
+          'Increases Net Sellable Fabric Weight and Remaining Available Weight by the removed amount.',
+          'Recalculates Actual Landed Cost / KG automatically.',
+          'Records an auditable Cost Adjustment if fabric from this lot was already sold.',
+          'Does not change supplier payables or monetary expenses.',
+        ]}
+        confirmButtonText="Delete Weight Deduction"
       />
     </div>
   );
